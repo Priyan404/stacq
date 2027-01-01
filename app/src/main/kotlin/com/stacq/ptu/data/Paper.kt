@@ -11,10 +11,13 @@ val noteTypes = listOf("Notes", "Question bank", "Slides", "Lab manual")
 
 private val months = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
-/** One shared file. [year] is the exam year, 0 for notes. */
+/** After this many students reported a file it is out of sight until someone has looked at it. */
+const val DOUBTS = 3
+
+/** One shared file. [year] is the exam year, 0 for notes. Only its owner still sees a [hidden] one. */
 data class Paper(
     val id: String, val note: Boolean, val subject: String, val code: String, val course: String, val sem: Int,
-    val type: String, val year: Int, val size: Long, val uid: String, val by: String, val at: Long,
+    val type: String, val year: Int, val size: Long, val uid: String, val by: String, val at: Long, val hidden: Boolean = false,
 ) {
     val detail get() = if (year > 0) "$type $year" else type
     /** The type without what may follow it, such as the month in "End semester, May". */

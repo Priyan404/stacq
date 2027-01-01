@@ -22,3 +22,6 @@ server/wrangler.toml
 server/wrangler.local.toml
 /files/
 /Upload first year.bat
+/admin/config.js
+/.vercel/
+/admin/.vercel/

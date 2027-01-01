@@ -176,7 +176,7 @@ private fun Mine(p: Paper, on: Boolean, going: Boolean, pick: () -> Unit, open: 
             Column(Modifier.weight(1f)) {
                 Label(p.subject, Theme.type.strong, maxLines = 1)
                 Label(p.detail, Theme.type.small, c.muted, Modifier.padding(top = 1.dp), maxLines = 1)
-                Label("Sem ${p.sem}, ${ago(p.at)}", Theme.type.small, c.muted, maxLines = 1)
+                Label(if (p.hidden) "Hidden, being checked" else "Sem ${p.sem}, ${ago(p.at)}", Theme.type.small, c.muted, maxLines = 1)
             }
             Icon(Icons.down, c.muted, 17.dp, Modifier.graphicsLayer { rotationZ = turn }.semantics { contentDescription = if (on) "Hide actions" else "Show actions" })
         }

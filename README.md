@@ -17,6 +17,7 @@ Stacq is made by a student and is not an official app of the university.
 | `app` | The Android app: Kotlin, Jetpack Compose |
 | `desk` | The bulk uploader for a computer |
 | `server` | The Cloudflare Worker in front of the private file storage |
+| `admin` | The private website for whoever runs Stacq: reports, files, feedback, students, subjects |
 | `firestore.rules`, `rules_test` | Who may read and write what, and its tests |
 | `art` | Draws the 3D pictures of the home banners |
 
@@ -30,4 +31,6 @@ You need JDK 17, the Android SDK and your own free Firebase project.
 4. Make a signing key, and a `key.properties` beside this file with its `storeFile`, `keyAlias` and `password`.
 5. Run `./gradlew :app:assembleDebug`.
 
-Tests: `./gradlew :app:testDebugUnitTest`
+For the admin site, copy `admin/config.example.js` to `admin/config.js` and host the `admin` folder anywhere static. Put its address in the Worker's `SITE`, allow it in Firebase Authentication, and add a document named after your user ID to `admins` in Firestore. `node admin/try.mjs` shows it on your own computer with the test servers.
+
+Tests: `./gradlew :app:testDebugUnitTest`, and `node --test` in `server`

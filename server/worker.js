@@ -2,7 +2,7 @@
 // carry a Firebase sign-in from a verified college account.
 //   GET    /f/{uid}/{id}   any student
 //   PUT    /f/{uid}/{id}   only that uid, PDF, once
-//   DELETE /f/{uid}/{id}   only that uid, takes the picture too
+//   DELETE /f/{uid}/{id}   only that uid or whoever runs Stacq, takes the picture too
 //   GET, PUT /t/{uid}/{id} the same, for the small picture of its first page
 const KINDS = {
   f: { max: 25_000_000, end: 'pdf', type: 'application/pdf', starts: (b) => new TextDecoder().decode(b.slice(0, 5)) === '%PDF-', keep: 'private, no-store' },
@@ -15,58 +15,88 @@ const reply = (status, message) => new Response(message, { status });
 
 export default {
   async fetch(request, env) {
-    if (new URL(request.url).pathname === '/health') return health(env);
-    const path = new URL(request.url).pathname.match(/^\/([ft])\/([A-Za-z0-9]{1,128})\/([A-Za-z0-9]{20})$/);
-    if (!path) return reply(404, 'Not found');
-    const [, name, uid, id] = path;
-    const kind = KINDS[name];
-
-    const user = await student(request.headers.get('Authorization'), env);
-    if (!user) return reply(401, 'Sign in with a college account');
-    const method = request.method;
-    if (method !== 'GET' && user !== uid) return reply(403, 'Not yours');
-
-    const url = `${env.S3}/${uid}/${id}.${kind.end}`;
-    if (method === 'GET') {
-      const file = await signed(env, 'GET', url);
-      if (file.status === 404) return reply(404, 'Not found');
-      if (!file.ok) return failed('get', file);
-      return new Response(file.body, {
-        headers: { 'Content-Type': kind.type, 'Content-Length': file.headers.get('Content-Length'), 'X-Content-Type-Options': 'nosniff', 'Cache-Control': kind.keep },
-      });
-    }
-    if (method === 'DELETE' && name === 'f') {
-      await signed(env, 'DELETE', `${env.S3}/${uid}/${id}.jpg`);
-      const gone = await signed(env, 'DELETE', url);
-      return gone.ok || gone.status === 404 ? reply(200, 'Deleted') : failed('delete', gone);
-    }
-    if (method === 'PUT') {
-      const size = Number(request.headers.get('Content-Length'));
-      if (!Number.isInteger(size) || size < 8) return reply(411, 'Size needed');
-      if (size > kind.max) return reply(413, 'Too large');
-      if (env.UPLOADS && !(await env.UPLOADS.limit({ key: `${user}:${name}` })).success) return reply(429, 'Slow down');
-      // A shared file never changes under the people reading it.
-      // Not HEAD: Cloudflare turns that into GET for PDFs, which breaks the signature.
-      const there = await signed(env, 'GET', url);
-      if (there.ok || there.status === 404) await there.body?.cancel();
-      if (there.ok) return reply(409, 'Already there');
-      if (there.status !== 404) return failed('look', there);
-      const body = await request.arrayBuffer();
-      if (body.byteLength !== size) return reply(400, 'Incomplete');
-      if (!kind.starts(body)) return reply(415, 'Wrong kind of file');
-      // Backblaze answers "busy" now and then and expects to be asked again.
-      let put;
-      for (let i = 0; i < 4; i++) {
-        if (i) await new Promise((r) => setTimeout(r, 300 * 2 ** i));
-        put = await signed(env, 'PUT', url, body, { 'Content-Type': kind.type });
-        if (put.status < 500) break;
-        if (i < 3) await put.body?.cancel();
-      }
-      return put.ok ? reply(201, 'Saved') : failed('put', put);
-    }
-    return reply(405, 'Not allowed');
+    // The admin site is the only web page that may ask.
+    const from = request.headers.get('Origin');
+    if (!from || !env.SITE || from !== env.SITE) return answer(request, env);
+    const cors = { 'Access-Control-Allow-Origin': env.SITE, 'Access-Control-Allow-Headers': 'Authorization', 'Access-Control-Allow-Methods': 'GET, DELETE', 'Access-Control-Max-Age': '86400', Vary: 'Origin' };
+    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+    const r = await answer(request, env);
+    const out = new Response(r.body, r);
+    for (const k in cors) out.headers.set(k, cors[k]);
+    return out;
   },
 };
+
+async function answer(request, env) {
+  if (new URL(request.url).pathname === '/health') return health(env);
+  const path = new URL(request.url).pathname.match(/^\/([ft])\/([A-Za-z0-9]{1,128})\/([A-Za-z0-9]{20})$/);
+  if (!path) return reply(404, 'Not found');
+  const [, name, uid, id] = path;
+  const kind = KINDS[name];
+
+  const pass = request.headers.get('Authorization');
+  const who = await claims(pass, env);
+  if (!who) return reply(401, 'Sign in with a college account');
+  const user = who.sub;
+  const method = request.method;
+  if (method !== 'GET' && user !== uid && !(method === 'DELETE' && name === 'f' && (await runs(who, pass, env)))) return reply(403, 'Not yours');
+
+  const url = `${env.S3}/${uid}/${id}.${kind.end}`;
+  if (method === 'GET') {
+    const file = await signed(env, 'GET', url);
+    if (file.status === 404) return reply(404, 'Not found');
+    if (!file.ok) return failed('get', file);
+    return new Response(file.body, {
+      headers: { 'Content-Type': kind.type, 'Content-Length': file.headers.get('Content-Length'), 'X-Content-Type-Options': 'nosniff', 'Cache-Control': kind.keep },
+    });
+  }
+  if (method === 'DELETE' && name === 'f') {
+    await signed(env, 'DELETE', `${env.S3}/${uid}/${id}.jpg`);
+    const gone = await signed(env, 'DELETE', url);
+    return gone.ok || gone.status === 404 ? reply(200, 'Deleted') : failed('delete', gone);
+  }
+  if (method === 'PUT') {
+    const size = Number(request.headers.get('Content-Length'));
+    if (!Number.isInteger(size) || size < 8) return reply(411, 'Size needed');
+    if (size > kind.max) return reply(413, 'Too large');
+    if (name === 'f' && (await listed('blocked', user, pass, env)) === true) return reply(403, 'Blocked');
+    if (env.UPLOADS && !(await env.UPLOADS.limit({ key: `${user}:${name}` })).success) return reply(429, 'Slow down');
+    // A shared file never changes under the people reading it.
+    // Not HEAD: Cloudflare turns that into GET for PDFs, which breaks the signature.
+    const there = await signed(env, 'GET', url);
+    if (there.ok || there.status === 404) await there.body?.cancel();
+    if (there.ok) return reply(409, 'Already there');
+    if (there.status !== 404) return failed('look', there);
+    const body = await request.arrayBuffer();
+    if (body.byteLength !== size) return reply(400, 'Incomplete');
+    if (!kind.starts(body)) return reply(415, 'Wrong kind of file');
+    // Backblaze answers "busy" now and then and expects to be asked again.
+    let put;
+    for (let i = 0; i < 4; i++) {
+      if (i) await new Promise((r) => setTimeout(r, 300 * 2 ** i));
+      put = await signed(env, 'PUT', url, body, { 'Content-Type': kind.type });
+      if (put.status < 500) break;
+      if (i < 3) await put.body?.cancel();
+    }
+    return put.ok ? reply(201, 'Saved') : failed('put', put);
+  }
+  return reply(405, 'Not allowed');
+}
+
+/** Whether a student is in a list of the database. Asked with their own sign-in, so the worker needs no key of its own. Null if it cannot tell. */
+async function listed(list, uid, pass, env) {
+  try {
+    const r = await fetch(`${env.DB ?? 'https://firestore.googleapis.com/v1'}/projects/${env.PROJECT}/databases/(default)/documents/${list}/${uid}`, { headers: { Authorization: pass } });
+    await r.body?.cancel();
+    return r.status === 200 ? true : r.status === 404 ? false : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The same test as boss() in firestore.rules. */
+const runs = async (who, pass, env) =>
+  who.firebase?.sign_in_provider === 'google.com' && Date.now() / 1000 - who.auth_time < 43200 && (await listed('admins', who.sub, pass, env)) === true;
 
 /** Says whether storage answers, and Backblaze's own error name if not. Reveals no keys or files. */
 async function health(env) {
@@ -96,7 +126,10 @@ let certs = { keys: [], until: 0 };
 const bytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 
 /** The uid of a verified college account, or null. */
-export async function student(header, env, now = Date.now() / 1000) {
+export const student = async (header, env, now) => (await claims(header, env, now))?.sub ?? null;
+
+/** What the sign-in of a verified college account says, or null. */
+export async function claims(header, env, now = Date.now() / 1000) {
   try {
     const [head, body, sign] = header.match(/^Bearer ([\w-]+)\.([\w-]+)\.([\w-]*)$/).slice(1);
     const h = JSON.parse(new TextDecoder().decode(bytes(head)));
@@ -105,7 +138,7 @@ export async function student(header, env, now = Date.now() / 1000) {
     if (!(t.exp > now) || !(t.iat <= now + 300) || typeof t.sub !== 'string' || !t.sub) return null;
     if (t.email_verified !== true || !COLLEGE.test(t.email)) return null;
     // Only for tests on this computer; the deployed worker never has LOCAL.
-    if (env.LOCAL === 'yes' && h.alg === 'none') return t.sub;
+    if (env.LOCAL === 'yes' && h.alg === 'none') return t;
     if (h.alg !== 'RS256') return null;
     if (certs.until < now || !certs.keys.some((k) => k.kid === h.kid)) {
       const r = await fetch(env.CERTS ?? CERTS);
@@ -116,7 +149,7 @@ export async function student(header, env, now = Date.now() / 1000) {
     if (!jwk) return null;
     const algo = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
     const key = await crypto.subtle.importKey('jwk', { kty: jwk.kty, n: jwk.n, e: jwk.e }, algo, false, ['verify']);
-    return (await crypto.subtle.verify(algo, key, bytes(sign), text.encode(`${head}.${body}`))) ? t.sub : null;
+    return (await crypto.subtle.verify(algo, key, bytes(sign), text.encode(`${head}.${body}`))) ? t : null;
   } catch {
     return null;
   }

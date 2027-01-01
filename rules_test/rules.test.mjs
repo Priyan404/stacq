@@ -1,7 +1,7 @@
 import { after, before, beforeEach, test } from 'node:test';
 import fs from 'node:fs';
 import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing';
-import { Timestamp, collection, deleteDoc, doc, getDoc, getDocs, query, serverTimestamp, setDoc, updateDoc, where } from 'firebase/firestore';
+import { Timestamp, collection, deleteDoc, doc, getDoc, getDocs, query, serverTimestamp, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore';
 
 let env;
 const db = (uid, email = `${uid}@ptuniv.edu.in`, email_verified = true) =>
@@ -114,7 +114,7 @@ test('saved lists are private', async () => {
   await assertFails(setDoc(doc(db('a'), 'users/b/saved/' + ID), paper({ at })));
 });
 
-test('reports are write-only and need a real paper', async () => {
+test('students write reports for real papers and cannot read them', async () => {
   const r = { paper: ID, uid: 'b', reason: 'Unreadable', at: serverTimestamp() };
   await assertFails(setDoc(doc(db('b'), 'reports/' + ID + '_b'), r));
   await seed('papers/' + ID, paper());
@@ -200,4 +200,82 @@ test('usage is seen only by its owner and whoever runs Stacq', async () => {
   await assertSucceeds(month(db('b')));
   await assertFails(deleteDoc(doc(db('b'), 'usage/202612_a')));
   await assertSucceeds(deleteDoc(doc(db('a'), 'usage/202612_a')));
+});
+
+const google = (uid, more = {}) => env.authenticatedContext(uid, { email: uid + '@ptuniv.edu.in', email_verified: true, auth_time: Math.floor(Date.now() / 1000) - 60, firebase: { sign_in_provider: 'google.com', identities: {} }, ...more }).firestore();
+const report = (d, uid, extra = {}) => {
+  const b = writeBatch(d);
+  b.set(doc(d, 'reports/' + ID + '_' + uid), { paper: ID, uid, reason: 'Unreadable', at: serverTimestamp() });
+  b.update(doc(d, 'papers/' + ID), { flags: 1, ...extra });
+  return b.commit();
+};
+
+test('a report counts once, and only with the report itself', async () => {
+  await seed('papers/' + ID, paper());
+  await assertFails(updateDoc(doc(db('b'), 'papers/' + ID), { flags: 1 }));
+  await assertFails(report(db('b'), 'b', { flags: 3 }));
+  await assertFails(report(db('b'), 'b', { hidden: true }));
+  await assertSucceeds(report(db('b'), 'b'));
+  await assertFails(report(db('b'), 'b', { flags: 2 }));
+  await assertSucceeds(report(db('c'), 'c', { flags: 2 }));
+  // Its owner may still correct it, but not clear the count.
+  await assertSucceeds(updateDoc(doc(db('a'), 'papers/' + ID), { subject: 'Physics' }));
+  await assertFails(updateDoc(doc(db('a'), 'papers/' + ID), { flags: 0 }));
+});
+
+test('the admin site opens only for whoever runs Stacq, through Google, for 12 hours', async () => {
+  await seed('papers/' + ID, paper());
+  await seed('users/b', me);
+  await seed('reports/' + ID + '_b', { paper: ID, uid: 'b', reason: 'x', at: Timestamp.now() });
+  const all = (d) => ['users', 'reports', 'blocked', 'log'].map((c) => getDocs(collection(d, c)));
+  for (const p of all(google('x'))) await assertFails(p);
+  await seed('admins/x', { on: true });
+  for (const p of all(google('x'))) await assertSucceeds(p);
+  const old = Math.floor(Date.now() / 1000) - 50000;
+  for (const d of [db('x'), google('x', { firebase: { sign_in_provider: 'password', identities: {} } }), google('x', { auth_time: old }), google('x', { email: 'x@gmail.com' }), google('x', { email_verified: false }), google('y')]) {
+    for (const p of all(d)) await assertFails(p);
+    await assertFails(updateDoc(doc(d, 'papers/' + ID), { hidden: true }));
+    await assertFails(setDoc(doc(d, 'blocked/b'), { name: 'B', why: '', at: serverTimestamp() }));
+  }
+});
+
+test('whoever runs Stacq corrects, hides and removes, and every removal is logged', async () => {
+  await seed('admins/x', { on: true });
+  await seed('papers/' + ID, paper({ flags: 3, at: Timestamp.fromMillis(1e12) }));
+  await seed('questions/' + ID, { uid: 'a', q: '[]', at: Timestamp.now() });
+  await seed('reports/' + ID + '_b', { paper: ID, uid: 'b', reason: 'x', at: Timestamp.now() });
+  const d = google('x'), p = doc(d, 'papers/' + ID);
+  await assertSucceeds(updateDoc(p, { subject: 'Physics', hidden: true, flags: -1000 }));
+  for (const bad of [{ uid: 'x' }, { size: 5 }, { by: 'x' }, { at: serverTimestamp() }, { hidden: 'yes' }, { subject: '' }, { extra: 1 }]) await assertFails(updateDoc(p, bad));
+  await assertFails(deleteDoc(p));
+  const line = (extra = {}) => ({ what: 'Removed', about: 'Physics', who: 'x@ptuniv.edu.in', at: serverTimestamp(), ...extra });
+  await assertFails(setDoc(doc(d, 'log/1'), line({ who: 'y@ptuniv.edu.in' })));
+  const b = writeBatch(d);
+  b.set(doc(d, 'log/' + ID), line());
+  for (const path of ['papers/' + ID, 'questions/' + ID, 'reports/' + ID + '_b']) b.delete(doc(d, path));
+  await assertSucceeds(b.commit());
+  await assertFails(updateDoc(doc(d, 'log/' + ID), { about: 'Nothing' }));
+  await assertFails(deleteDoc(doc(d, 'log/' + ID)));
+});
+
+test('a blocked student reads but does not share', async () => {
+  await seed('admins/x', { on: true });
+  await seed('papers/' + ID, paper());
+  await assertSucceeds(setDoc(doc(google('x'), 'blocked/a'), { name: 'A', why: 'Spam', at: serverTimestamp() }));
+  await assertFails(setDoc(doc(db('a'), 'papers/z' + ID.slice(1)), paper()));
+  await assertFails(updateDoc(doc(db('a'), 'papers/' + ID), { subject: 'Other' }));
+  await assertSucceeds(getDoc(doc(db('a'), 'papers/' + ID)));
+  await assertSucceeds(getDoc(doc(db('a'), 'blocked/a')));
+  await assertFails(deleteDoc(doc(db('a'), 'blocked/a')));
+  await assertSucceeds(deleteDoc(doc(google('x'), 'blocked/a')));
+  await assertSucceeds(setDoc(doc(db('a'), 'papers/z' + ID.slice(1)), paper()));
+});
+
+test('feedback is marked as done and not otherwise changed', async () => {
+  await seed('admins/x', { on: true });
+  await seed('feedback/a_1767250000000', { uid: 'a', kind: 'idea', stars: 0, text: 'More', app: '3.1', phone: 'P', at: Timestamp.now() });
+  const f = (d) => doc(d, 'feedback/a_1767250000000');
+  await assertSucceeds(updateDoc(f(google('x')), { done: true }));
+  await assertFails(updateDoc(f(google('x')), { text: 'Less' }));
+  await assertFails(updateDoc(f(db('a')), { done: false }));
 });

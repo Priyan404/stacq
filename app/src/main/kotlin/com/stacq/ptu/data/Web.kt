@@ -56,16 +56,16 @@ object Web {
         c.inputStream.use { it.readBytes().decodeToString() }
     }
 
-    private suspend fun find(query: JSONObject): List<Paper> {
+    private suspend fun find(query: JSONObject, all: Boolean = false): List<Paper> {
         val rows = JSONArray(ask("runQuery", JSONObject().put("structuredQuery", query)))
-        return (0 until rows.length()).mapNotNull { rows.getJSONObject(it).optJSONObject("document") }.mapNotNull(::paper)
+        return (0 until rows.length()).mapNotNull { rows.getJSONObject(it).optJSONObject("document") }.mapNotNull(::paper).filter { all || !it.hidden }
     }
 
     /** Everything one student has shared. */
     suspend fun mine(uid: String): List<Paper> = find(
         JSONObject().put("from", JSONArray(listOf(JSONObject().put("collectionId", "papers")))).put("limit", 3000).put(
             "where", JSONObject().put("fieldFilter", JSONObject().put("field", JSONObject().put("fieldPath", "uid")).put("op", "EQUAL").put("value", text(uid))),
-        )
+        ), all = true,
     )
 
     /** The newest from every course and semester, or only those shared after [since]. */
@@ -163,6 +163,7 @@ object Web {
         Paper(
             d.getString("name").substringAfterLast('/'), f.getJSONObject("note").getBoolean("booleanValue"), s("subject"), s("code"), s("course"), n("sem").toInt(),
             s("type"), n("year").toInt(), n("size"), s("uid"), s("by"), Instant.parse(f.getJSONObject("at").getString("timestampValue")).toEpochMilli(),
+            f.optJSONObject("hidden")?.optBoolean("booleanValue") == true || (f.optJSONObject("flags")?.optLong("integerValue") ?: 0) >= DOUBTS,
         )
     } catch (_: org.json.JSONException) {
         null

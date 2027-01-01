@@ -35,6 +35,7 @@ private fun DocumentSnapshot.paper(): Paper? = try {
         getString("type")!!, getLong("year")!!.toInt(), getLong("size")!!, getString("uid")!!, getString("by")!!,
         // Null for a moment on the phone that has just written it.
         (getTimestamp("at") ?: Timestamp.now()).toDate().time,
+        getBoolean("hidden") == true || (getLong("flags") ?: 0) >= DOUBTS,
     )
 } catch (_: NullPointerException) {
     null
@@ -85,7 +86,7 @@ class Library(private val uid: String, private val course: String, private val k
                         watch(sem)
                     }
                 } else if (s != null && (!s.metadata.isFromCache || sem !in bySem && !s.isEmpty)) {
-                    val list = s.documents.mapNotNull { it.paper()?.placed(course) }.filter { it.sem == sem }.sortedByDescending { it.at }
+                    val list = s.documents.mapNotNull { it.paper()?.placed(course) }.filter { it.sem == sem && !it.hidden }.sortedByDescending { it.at }
                     if (s.metadata.isFromCache && list.isEmpty()) return@addSnapshotListener
                     if (!s.metadata.isFromCache) sure += sem
                     trouble = null
@@ -165,7 +166,7 @@ class Library(private val uid: String, private val course: String, private val k
         web { Web.edit(listOf(new)) }
         val p = new.placed(course)
         for ((sem, list) in bySem.toMap()) if (list.any { it.id == p.id }) bySem[sem] = list.filter { it.id != p.id }
-        if (p.course == course || p.course == EVERYONE) bySem[p.sem]?.let { bySem[p.sem] = (it + p).sortedByDescending { x -> x.at } }
+        if (!p.hidden && (p.course == course || p.course == EVERYONE)) bySem[p.sem]?.let { bySem[p.sem] = (it + p).sortedByDescending { x -> x.at } }
         feed = feed?.map { if (it.id == p.id) p else it }
         keep()
         shared = shared?.map { if (it.id == p.id) new else it }
@@ -192,7 +193,17 @@ class Library(private val uid: String, private val course: String, private val k
     }
 
     suspend fun report(p: Paper, reason: String) =
-        send { db.document("reports/${p.id}_$uid").set(mapOf("paper" to p.id, "uid" to uid, "reason" to reason, "at" to FieldValue.serverTimestamp())).await() }
+        send {
+            val at = db.document("reports/${p.id}_$uid")
+            val said = mapOf("paper" to p.id, "uid" to uid, "reason" to reason, "at" to FieldValue.serverTimestamp())
+            try {
+                // The first report of a student also counts on the paper itself.
+                db.batch().set(at, said).update(db.document("papers/${p.id}"), "flags", FieldValue.increment(1)).commit().await()
+            } catch (e: com.google.firebase.firestore.FirebaseFirestoreException) {
+                if (e.code != com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED) throw e
+                at.set(said).await()
+            }
+        }
 
     private var feed by mutableStateOf<List<Paper>?>(null)
     private var feedAt = 0L

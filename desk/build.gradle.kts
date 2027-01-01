@@ -31,3 +31,10 @@ tasks.register<Sync>("bulk") {
 
 // The same project the app talks to.
 tasks.processResources { from("../app/google-services.json") }
+
+/** The app's lists of courses and subjects, for the admin site. */
+tasks.register<JavaExec>("lists") {
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass = "desk.Lists"
+    args(rootProject.file("admin/lists.json").path)
+}

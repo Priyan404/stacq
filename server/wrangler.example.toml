@@ -8,6 +8,8 @@ PROJECT = "fill in"
 S3 = "fill in"
 REGION = "fill in"
 KEY_ID = "fill in"
+# The address of the admin site, such as "https://name.vercel.app"
+SITE = ""
 # The secret half is never written here: npx wrangler secret put B2_SECRET
 
 [[ratelimits]]

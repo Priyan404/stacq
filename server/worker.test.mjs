@@ -1,7 +1,7 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, createSign } from 'node:crypto';
-import { student, signature } from './worker.js';
+import worker, { student, signature } from './worker.js';
 
 const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const other = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -26,4 +26,50 @@ test('storage signatures match an independent implementation', { skip: !process.
   const e = { KEY_ID: 'AKID', B2_SECRET: 'secret', REGION: 'us-east-005' };
   const o = aws4.sign({ host: 's3.example.com', path: '/bucket/u/a.pdf', method: 'PUT', service: 's3', region: e.REGION, headers: { 'X-Amz-Date': '20270101T000000Z', 'X-Amz-Content-Sha256': 'UNSIGNED-PAYLOAD' } }, { accessKeyId: 'AKID', secretAccessKey: 'secret' });
   assert.equal(await signature(e, 'PUT', 'https://s3.example.com/bucket/u/a.pdf', '20270101T000000Z'), o.headers.Authorization);
+});
+
+// The database and the storage, as far as these tests need them.
+const ID = 'abcdefghij0123456789';
+const site = { ...env, SITE: 'https://admin.example', DB: 'http://db', S3: 'http://store/b', REGION: 'r', KEY_ID: 'k', B2_SECRET: 's' };
+const google = (claims = {}) => token({ auth_time: now - 60, firebase: { sign_in_provider: 'google.com' }, ...claims });
+const real = globalThis.fetch;
+async function ask(method, path, pass, { lists = [], origin } = {}) {
+  const did = [];
+  globalThis.fetch = async (url, o = {}) => {
+    url = String(url);
+    if (url.startsWith('http://db/')) return new Response('{}', { status: lists.includes(url.split('/documents/')[1]) ? 200 : 404 });
+    if (url.startsWith('http://store/')) { did.push(o.method + ' ' + new URL(url).pathname); return new Response(null, { status: o.method === 'GET' ? 404 : 200 }); }
+    return real(url, o);
+  };
+  try {
+    const body = method === 'PUT' ? '%PDF-1.7 test' : undefined;
+    const r = await worker.fetch(new Request('https://w' + path, { method, body, headers: { ...(pass && { Authorization: pass }), ...(origin && { Origin: origin }), ...(body && { 'Content-Length': String(body.length) }) } }), site);
+    return { status: r.status, cors: r.headers.get('Access-Control-Allow-Origin'), did };
+  } finally { globalThis.fetch = real; }
+}
+test('only the owner and whoever runs Stacq delete a file', async () => {
+  const lists = ['admins/boss'], path = '/f/u1/' + ID;
+  assert.equal((await ask('DELETE', path, token())).status, 200);
+  const r = await ask('DELETE', path, google({ sub: 'boss' }), { lists });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.did, ['DELETE /b/u1/' + ID + '.jpg', 'DELETE /b/u1/' + ID + '.pdf']);
+  for (const p of [google({ sub: 'u2' }), token({ sub: 'boss' }), google({ sub: 'boss', auth_time: now - 50000 }), google({ sub: 'boss', firebase: { sign_in_provider: 'password' } })]) {
+    const no = await ask('DELETE', path, p, { lists });
+    assert.equal(no.status, 403);
+    assert.deepEqual(no.did, []);
+  }
+  // Running Stacq is no right to put files under another name.
+  assert.equal((await ask('PUT', path, google({ sub: 'boss' }), { lists })).status, 403);
+});
+test('a blocked student cannot upload', async () => {
+  const path = '/f/u1/' + ID;
+  assert.equal((await ask('PUT', path, token(), { lists: ['blocked/u1'] })).status, 403);
+  assert.equal((await ask('PUT', path, token())).status, 201);
+});
+test('only the admin site may ask from a web page', async () => {
+  const path = '/f/u1/' + ID;
+  assert.equal((await ask('GET', path, token(), { origin: 'https://admin.example' })).cors, 'https://admin.example');
+  assert.equal((await ask('OPTIONS', path, null, { origin: 'https://admin.example' })).status, 204);
+  assert.equal((await ask('GET', path, token(), { origin: 'https://evil.example' })).cors, null);
+  assert.equal((await ask('GET', path, token())).cors, null);
 });

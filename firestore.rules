@@ -11,8 +11,18 @@ service cloud.firestore {
     function words(s, least, most) { return s is string && s.size() >= least && s.size() <= most; }
     function sem(n) { return n is int && n >= 1 && n <= 8; }
 
+    // Whoever runs Stacq is entered in admins by hand, in the Firebase console.
+    function runs() { return student() && exists(/databases/$(db)/documents/admins/$(me())); }
+    // What the admin site may do. Only through Google, and only within 12 hours of signing in.
+    function boss() {
+      return runs() && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && request.time.toMillis() / 1000 - request.auth.token.auth_time < 43200;
+    }
+    function blocked() { return exists(/databases/$(db)/documents/blocked/$(me())); }
+
     match /users/{uid} {
       allow read, delete: if student() && me() == uid;
+      allow read: if boss();
       allow create, update: if student() && me() == uid
         && request.resource.data.keys().hasOnly(['course', 'year', 'second', 'name'])
         && request.resource.data.keys().hasAll(['course', 'year', 'second'])
@@ -28,9 +38,14 @@ service cloud.firestore {
       }
     }
 
-    function listing(d) {
-      return d.keys().hasOnly(['note', 'subject', 'code', 'course', 'sem', 'type', 'year', 'size', 'uid', 'by', 'at'])
-        && d.keys().hasAll(['note', 'subject', 'code', 'course', 'sem', 'type', 'year', 'size', 'uid', 'by', 'at'])
+    function listing(d) { return d.keys().hasOnly(['note', 'subject', 'code', 'course', 'sem', 'type', 'year', 'size', 'uid', 'by', 'at']) && details(d); }
+    // Once shared it may also carry how many students reported it, and whether it was hidden.
+    function shared(d) {
+      return d.keys().hasOnly(['note', 'subject', 'code', 'course', 'sem', 'type', 'year', 'size', 'uid', 'by', 'at', 'flags', 'hidden'])
+        && d.get('flags', 0) is int && d.get('hidden', false) is bool && details(d);
+    }
+    function details(d) {
+      return d.keys().hasAll(['note', 'subject', 'code', 'course', 'sem', 'type', 'year', 'size', 'uid', 'by', 'at'])
         && d.note is bool && words(d.subject, 1, 60) && words(d.code, 0, 12) && words(d.course, 2, 60) && sem(d.sem)
         && words(d.type, 1, 30) && d.year is int && (d.note ? d.year == 0 : d.year >= 1990 && d.year <= 2100)
         && d.size is int && d.size > 0 && d.size <= 25000000
@@ -42,15 +57,23 @@ service cloud.firestore {
     match /papers/{id} {
       allow read: if student();
       // Shared under the student's own account name.
-      allow create: if student() && id.matches('[A-Za-z0-9]{20}') && listing(request.resource.data)
+      allow create: if student() && !blocked() && id.matches('[A-Za-z0-9]{20}') && listing(request.resource.data)
         && request.resource.data.uid == me()
         && request.resource.data.by == signature()
         && request.resource.data.at == request.time;
       // The owner may correct the details, but not swap the owner, the date or the file.
-      allow update: if student() && resource.data.uid == me() && listing(request.resource.data)
+      allow update: if student() && !blocked() && resource.data.uid == me() && shared(request.resource.data)
         && request.resource.data.by == signature()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['note', 'subject', 'code', 'course', 'sem', 'type', 'year', 'by']);
+      // A report counts once for each student, and only together with the report itself.
+      allow update: if student() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['flags'])
+        && request.resource.data.flags == resource.data.get('flags', 0) + 1
+        && !exists(/databases/$(db)/documents/reports/$(id + '_' + me())) && existsAfter(/databases/$(db)/documents/reports/$(id + '_' + me()));
+      allow update: if boss() && shared(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['note', 'subject', 'code', 'course', 'sem', 'type', 'year', 'flags', 'hidden']);
       allow delete: if student() && resource.data.uid == me();
+      // Nothing is taken down without a line in the log.
+      allow delete: if boss() && existsAfter(/databases/$(db)/documents/log/$(id));
     }
 
     // What a paper asks, read on the phone of the student who shared it.
@@ -61,11 +84,9 @@ service cloud.firestore {
         && request.resource.data.uid == me() && words(request.resource.data.q, 2, 200000)
         && request.resource.data.at == request.time
         && get(/databases/$(db)/documents/papers/$(id)).data.uid == me();
-      allow delete: if student() && resource.data.uid == me();
+      allow delete: if student() && resource.data.uid == me() || boss();
     }
 
-    // Whoever runs Stacq is entered here by hand, in the Firebase console.
-    function runs() { return student() && exists(/databases/$(db)/documents/admins/$(me())); }
     match /admins/{uid} {
       allow get: if student() && me() == uid;
     }
@@ -113,10 +134,28 @@ service cloud.firestore {
         && request.resource.data.stars is int && request.resource.data.stars >= 0 && request.resource.data.stars <= 5
         && (request.resource.data.kind == 'rating' ? request.resource.data.stars > 0 && words(request.resource.data.text, 0, 1000) : words(request.resource.data.text, 1, 1000))
         && words(request.resource.data.app, 1, 20) && words(request.resource.data.phone, 1, 80);
+      allow update: if boss() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['done']) && request.resource.data.done is bool;
     }
 
-    // Only the owner of the project reads these, in the Firebase console.
+    // Students who may not share. They can still read everything.
+    match /blocked/{uid} {
+      allow get: if student() && me() == uid;
+      allow read, delete: if boss();
+      allow create, update: if boss() && request.resource.data.keys().hasOnly(['name', 'why', 'at']) && request.resource.data.keys().hasAll(['name', 'why', 'at'])
+        && words(request.resource.data.name, 1, 100) && words(request.resource.data.why, 0, 300) && request.resource.data.at == request.time;
+    }
+
+    // What was done on the admin site. Lines are added and never changed.
+    match /log/{id} {
+      allow read: if boss();
+      allow create: if boss() && request.resource.data.keys().hasOnly(['what', 'about', 'who', 'at']) && request.resource.data.keys().hasAll(['what', 'about', 'who', 'at'])
+        && words(request.resource.data.what, 1, 40) && words(request.resource.data.about, 0, 300)
+        && request.resource.data.who == request.auth.token.email && request.resource.data.at == request.time;
+    }
+
+    // Read on the admin site. A student sees nobody's reports.
     match /reports/{id} {
+      allow read, delete: if boss();
       allow create, update: if student() && id == request.resource.data.paper + '_' + me()
         && request.resource.data.keys().hasOnly(['paper', 'uid', 'reason', 'at'])
         && request.resource.data.uid == me() && words(request.resource.data.reason, 1, 300)
