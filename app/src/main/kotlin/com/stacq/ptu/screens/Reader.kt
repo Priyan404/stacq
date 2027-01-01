@@ -53,6 +53,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import com.stacq.ptu.Last
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -139,7 +141,7 @@ private class Pages(file: File) {
 private val reasons = listOf("Wrong subject or details", "Unreadable", "Not a paper or notes", "Should not be shared")
 
 @Composable
-fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: suspend () -> Unit, page: Int = 0, top: Float = 0f,
+fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: suspend () -> Unit, page: Int = 0, top: Float = 0f, mark: Boolean = true, stopped: (Last) -> Unit = {},
     art: ImageBitmap? = null, open: Boolean = true, grown: () -> Float = { 1f }, close: (String?) -> Unit,
 ) {
     val c = Theme.colors
@@ -207,7 +209,7 @@ fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: susp
                     translationX = 12.dp.toPx() * (t - s)
                     translationY = 110.dp.toPx() * (t - s)
                 }
-            }) { Sheets(doc, page, top, art) }
+            }) { Sheets(doc, page, top, mark, art) { sheet, down, middle -> stopped(Last(p.id, sheet, down, middle, doc.shapes.size)) } }
             if (art != null) Ghost(art, grown) { if (!shown) 1f else ((1 - grown()) * 4).coerceIn(0f, 1f) }
             if (doc == null && still) Column(Modifier.align(Alignment.Center).padding(36.dp).clip(com.kyant.shapes.RoundedRectangle(30.dp)).background(c.card).padding(20.dp), Arrangement.spacedBy(18.dp), Alignment.CenterHorizontally) {
                 if (problem == null) {
@@ -312,9 +314,9 @@ private fun Ghost(art: ImageBitmap, grown: () -> Float, seen: () -> Float) = Box
     clip = true
 }.background(Color.White)) { Image(art, null, Modifier.fillMaxWidth(), Alignment.TopCenter, ContentScale.FillWidth) }
 
-/** The pages, one under another. Two fingers zoom; when zoomed, one finger moves around. It opens at [top] of page [from], and shows the place for a moment. */
+/** The pages, one under another. Two fingers zoom; when zoomed, one finger moves around. It opens at [top] of page [from], and with [mark] shows the place for a moment. */
 @Composable
-private fun Sheets(doc: Pages, from: Int, top: Float, art: ImageBitmap?) {
+private fun Sheets(doc: Pages, from: Int, top: Float, mark: Boolean, art: ImageBitmap?, rests: (Int, Float, Int) -> Unit) {
     var scale by remember { mutableFloatStateOf(1f) }
     var shift by remember { mutableStateOf(Offset.Zero) }
     BoxWithConstraints(
@@ -350,12 +352,24 @@ private fun Sheets(doc: Pages, from: Int, top: Float, art: ImageBitmap?) {
         val list = rememberSaveable(saver = LazyListState.Saver) {
             val start = from.coerceIn(0, (doc.shapes.size - 1).coerceAtLeast(0))
             val tall = with(density) { (constraints.maxWidth - 24.dp.toPx()) * (doc.shapes.getOrNull(start) ?: 1f) }
-            LazyListState(start, with(density) { (tall * top - 16.dp.toPx()).toInt().coerceAtLeast(0) })
+            LazyListState(start, with(density) { (tall * top - if (mark) 16.dp.toPx() else 0f).toInt().coerceAtLeast(0) })
         }
-        val here = remember { Animatable(if (top > 0f) 1f else 0f) }
+        val here = remember { Animatable(if (mark && top > 0f) 1f else 0f) }
         LaunchedEffect(Unit) {
             delay(1500)
             here.animateTo(0f, tween(900))
+        }
+        // Told each time the pages come to rest, so the place is kept however the app is left.
+        LaunchedEffect(list) {
+            snapshotFlow { !list.isScrollInProgress && list.layoutInfo.visibleItemsInfo.isNotEmpty() }.collect { rest ->
+                if (!rest) return@collect
+                val seen = list.layoutInfo.visibleItemsInfo
+                val first = seen.find { it.index == list.firstVisibleItemIndex } ?: return@collect
+                val middle = (list.layoutInfo.viewportStartOffset + list.layoutInfo.viewportEndOffset) / 2
+                // The end of the last page cannot be brought to the middle.
+                val page = if (!list.canScrollForward) doc.shapes.lastIndex else seen.minBy { maxOf(it.offset - middle, middle - it.offset - it.size, 0) }.index
+                rests(first.index, (list.firstVisibleItemScrollOffset.toFloat() / first.size.coerceAtLeast(1)).coerceIn(0f, 1f), page)
+            }
         }
         LazyColumn(
             Modifier.fillMaxSize().graphicsLayer {

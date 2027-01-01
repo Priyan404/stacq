@@ -43,6 +43,9 @@ class Upload(var paper: Paper, val file: File) {
     var watched by mutableStateOf(true)
 }
 
+/** Where a student stopped reading: [sheet] and how far down it, and the [page] of [count] that was in the middle. */
+class Last(val id: String, val sheet: Int, val top: Float, val page: Int, val count: Int)
+
 /**
  * The student and their choices. The profile lives in Firestore and is copied
  * on the phone, so a returning student gets in at once, even offline.
@@ -57,6 +60,16 @@ class StacqState(private val prefs: SharedPreferences, val files: Files, val aut
     fun open(p: Paper) {
         prefs.edit { putString("opened", (listOf(p.subject) + opened).distinct().take(12).joinToString("\n")) }
         office?.count(p)
+    }
+
+    /** The file read last. Kept on this phone only. */
+    var last by mutableStateOf(prefs.getString("last", "").orEmpty().split('\t').takeIf { it.size == 5 }?.let { l ->
+        Last(l[0], l[1].toIntOrNull() ?: 0, l[2].toFloatOrNull() ?: 0f, l[3].toIntOrNull() ?: 0, l[4].toIntOrNull() ?: 0)
+    }); private set
+
+    fun stopped(at: Last) {
+        last = at
+        prefs.edit { putString("last", "${at.id}\t${at.sheet}\t${at.top}\t${at.page}\t${at.count}") }
     }
 
     /** What another app handed over to be shared, until the sheet takes it. */
@@ -292,7 +305,7 @@ class StacqState(private val prefs: SharedPreferences, val files: Files, val aut
 
     suspend fun signOut(context: Context) {
         auth.signOut()
-        prefs.edit { remove("uid").remove("course").remove("year").remove("second").remove("seen").remove("opened").remove("name").remove("events").remove("cleared").remove("usage").remove("learned") }
+        prefs.edit { remove("uid").remove("course").remove("year").remove("second").remove("seen").remove("opened").remove("last").remove("name").remove("events").remove("cleared").remove("usage").remove("learned") }
         course = ""
         seen = 0
         called = ""

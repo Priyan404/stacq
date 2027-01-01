@@ -102,6 +102,27 @@ class QuestionsTest {
 
     @Test fun twiceInOnePaperIsNotARepeat() = assertEquals(1, repeats(listOf(asked("a", 2021, "Compare RISC and CISC."), asked("a", 2021, "Compare CISC and RISC"))).single().times)
 
+    @Test fun homeShowsTheMostAskedFirst() {
+        fun many(vararg times: Int, name: String) = times.mapIndexed { i, n -> Repeat((0 until n).map { asked("$name$i$it", 2024 - it, "Explain the ${name} topic number $i in full detail") }) }
+        val often = com.stacq.ptu.screens.pick(listOf(many(2, 1, 4, name = "alpha"), many(3, 1, name = "beta")))
+        assertTrue(often.again)
+        assertEquals(listOf(4, 3, 2), often.list.map { it.times })
+        // Too few came back: the rest come from each subject in turn.
+        val few = com.stacq.ptu.screens.pick(listOf(many(2, 1, 1, name = "alpha"), many(1, 1, name = "beta")))
+        assertFalse(few.again)
+        assertEquals(listOf("alpha", "alpha", "beta", "alpha", "beta"), few.list.map { it.lead.q.text.split(' ')[2] })
+        // Neither short questions nor what was read badly.
+        assertEquals(0, com.stacq.ptu.screens.pick(listOf(listOf(Repeat(listOf(asked("a", 2024, "Define a compiler in one sentence.", 2, "A"))), Repeat(listOf(asked("a", 2024, "8 . 1 | = 0 1 x 2 3 4 ~ 1 9 3 ab")))))).list.size)
+    }
+
+    @Test fun homeShowsWhatIsMissing() {
+        val a = Subject("a", "Physics", "PH1", 1, listOf(paper("a", 2025)))
+        val b = Subject("b", "Maths", "MA1", 1, emptyList())
+        val c = Subject("c", "Chemistry", "CY1", 1, listOf(paper("c", 2025), paper("d", 2024)))
+        val t = Term(1, listOf(2025, 2024), listOf(a, b, c), listOf("a", "b", "c").associateWith { listOf(2025, 2024) })
+        assertEquals(listOf("Maths" to listOf(2025, 2024), "Physics" to listOf(2024)), com.stacq.ptu.screens.gaps(t).map { it.subject.name to it.years })
+    }
+
     @Test fun subjectsMeetByCodeOrName() {
         val list = subjects(listOf(paper("a", 2021, "FCO", "CSUC 103"), paper("b", 2022, "Fundamentals of Computer Organization", "CSUC103"), paper("c", 2023, "fco", ""), paper("d", 2023, "Physics", "")),
             listOf(Triple(1, "CSUC103", "Fundamentals of Computer Organization"), Triple(2, "MA2", "Maths")))
