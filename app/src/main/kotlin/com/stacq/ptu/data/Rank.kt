@@ -4,7 +4,7 @@ import kotlin.math.abs
 import kotlin.math.exp
 
 /** How a searched or filtered list stands: the student's own course first, by semester and subject, the newest exam first. */
-fun orderly(course: String): Comparator<Paper> = compareBy<Paper>({ it.course != course && it.course != EVERYONE }, { it.sem }, { it.subject.trim().lowercase() }, { it.note }, { -it.year }, { (paperTypes + noteTypes).indexOf(it.type) }, { -it.at })
+fun orderly(course: String): Comparator<Paper> = compareBy<Paper>({ it.course != course && it.course != EVERYONE }, { it.sem }, { it.subject.trim().lowercase() }, { it.note }, { -it.year }, { (paperTypes + noteTypes).indexOf(it.base) }, { -it.month }, { -it.at })
 
 /**
  * Orders everything ever shared for one student: their semester and course

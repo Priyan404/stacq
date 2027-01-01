@@ -164,7 +164,7 @@ const tell = async (path, body) => { try { $('error').textContent = ''; show(awa
 const courseOptions = () => [['', 'Course'], [config.everyone, 'All courses'], ...config.courses.map(([c, s]) => [c, s])];
 const options = (list, value) => list.map(([v, t]) => el('option', { value: v, textContent: t, selected: String(v) === String(value) }));
 const semOptions = (course) => [[0, 'Sem'], ...Array.from({ length: config.courses.find(([c]) => c === course)?.[2] ?? 8 }, (_, k) => [k + 1, 'Sem ' + (k + 1)])];
-const typeOptions = (note) => [['', 'Type'], ...(note === null ? [...config.papers, ...config.notes] : note ? config.notes : config.papers).map((t) => [t, t])];
+const typeOptions = (note, own = '') => [['', 'Type'], ...(own.includes(',') ? [[own, own]] : []), ...(note === null ? [...config.papers, ...config.notes] : note ? config.notes : config.papers).map((t) => [t, t])];
 
 function row(i) {
   const send = (o) => tell('/set', { ids: [i.id], ...o });
@@ -191,7 +191,7 @@ function row(i) {
         type('code', 'Code', i.code, undefined, { maxLength: 12 }),
         pick('course', 'Course', courseOptions(), i.course),
         pick('sem', 'Semester', semOptions(i.course), i.sem, Number),
-        pick('type', 'Type', typeOptions(i.note), i.type),
+        pick('type', 'Type', typeOptions(i.note, i.type), i.type),
         i.note === true ? el('span') : type('year', 'Year', i.year || '', (v) => Number(v) || 0, { inputMode: 'numeric', maxLength: 4 }))));
 }
 

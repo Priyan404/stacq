@@ -55,7 +55,7 @@ fun main() {
                 "code" -> i.code = o.getString(k).uppercase().filter { it.isLetterOrDigit() }.take(12)
                 "course" -> i.course = o.getString(k).takeIf { it == EVERYONE || it in courses }.orEmpty()
                 "sem" -> i.sem = o.getInt(k).coerceIn(0, 8)
-                "type" -> i.type = o.getString(k).takeIf { it in paperTypes + noteTypes }.orEmpty()
+                "type" -> i.type = o.getString(k).takeIf { it.substringBefore(',') in paperTypes + noteTypes }?.take(30).orEmpty()
                 "year" -> i.year = o.getInt(k).takeIf { it in 1990..thisYear() } ?: 0
             }
         }
@@ -113,6 +113,10 @@ fun main() {
             e.printStackTrace()
             try { x.reply(500, "Something went wrong (${e.javaClass.simpleName})") } catch (_: java.io.IOException) {}
         }
+    }
+    // A folder named on the command line is brought in by itself.
+    System.getProperty("stacq.folder")?.let(::File)?.takeIf { it.isDirectory }?.let { root ->
+        work.read(root.walkTopDown().filter { it.isFile }.map { it to it.relativeTo(root).path.replace('\\', '/') }.toList())
     }
     server.start()
     println("Stacq bulk upload is open in your browser: $address")

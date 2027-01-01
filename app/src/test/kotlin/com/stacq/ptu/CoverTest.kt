@@ -165,3 +165,25 @@ class CoverTest {
         assertEquals(Cover(), hints("IMG_20240512_101112.jpg"))
     }
 }
+
+class PlacedTest {
+    private fun paper(subject: String, sem: Int, type: String = "End semester, May", course: String = EVERYONE, year: Int = 2022) = Paper("x", false, subject, "", course, sem, type, year, 1, "u", "n", 0)
+
+    @Test fun everyBranchSeesItsOwnSemester() {
+        val physics = paper("Physics", 2)
+        assertEquals(2, physics.placed("Computer Science and Engineering").sem)
+        assertEquals(1, physics.placed("Electronics and Communication").sem)
+        assertEquals(1, paper("Chemistry", 2).placed("Computer Science and Engineering").sem)
+        // Nobody else's list is touched, and what the curriculum does not know stays where it was put.
+        assertEquals(2, paper("Physics", 2, course = "Civil").placed("Electronics and Communication").sem)
+        assertEquals(2, paper("Basic Electrical Engineering", 2).placed("Computer Science and Engineering").sem)
+    }
+
+    @Test fun monthFollowsTheType() {
+        val may = paper("Physics", 2); val nov = paper("Physics", 2, "End semester, Nov"); val none = paper("Physics", 2, "End semester")
+        assertEquals("End semester, May 2022", may.detail)
+        assertEquals("End semester" to 5, may.base to may.month)
+        assertEquals("End semester" to 0, none.base to none.month)
+        assertEquals(listOf(nov, may, none), listOf(none, may, nov).sortedWith(orderly("Civil")))
+    }
+}

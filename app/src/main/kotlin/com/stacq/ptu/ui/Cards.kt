@@ -38,7 +38,7 @@ import com.stacq.ptu.data.Thumbs
 val LocalThumbs = staticCompositionLocalOf<Thumbs> { error("no thumbs") }
 
 private val shorter = mapOf("End semester" to "End sem", "Mid semester" to "Mid sem", "Model exam" to "Model")
-fun short(type: String) = shorter[type] ?: type
+fun short(type: String) = type.substringBefore(',').let { b -> (shorter[b] ?: b) + type.drop(b.length) }
 
 /** The real first page, from its top. [art] is used for a file that is not shared yet. */
 @Composable

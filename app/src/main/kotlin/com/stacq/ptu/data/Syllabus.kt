@@ -62,6 +62,19 @@ fun syllabus(course: String, now: Calendar = Calendar.getInstance()): List<Tripl
 fun official(course: String, listed: List<Triple<Int, String, String>> = emptyList()): List<Triple<Int, String, String>> =
     syllabus(course).filter { s -> listed.none { it.first == s.first } } + listed
 
+/** In which semester a course has each of its subjects now. */
+private val places = java.util.concurrent.ConcurrentHashMap<String, Map<String, Int>>()
+
+/** A subject everyone has comes in the first semester for some branches and in the second for others. This puts it where [course] has it. */
+fun Paper.placed(course: String): Paper {
+    if (this.course != EVERYONE) return this
+    val at = places.getOrPut(course) {
+        val now = Calendar.getInstance()
+        (semesters(course) downTo 1).flatMap { s -> followed(course, s, now)?.lines.orEmpty().filter { it.sem == s }.map { same(it.name) to s } }.toMap()
+    }[same(subject)] ?: return this
+    return if (at == sem) this else copy(sem = at)
+}
+
 private fun same(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
 
 /** The years a subject can have been examined in, as its curriculum came and went. All of them if no curriculum has it. */

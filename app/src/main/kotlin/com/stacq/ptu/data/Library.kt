@@ -53,7 +53,7 @@ class Library(private val uid: String, private val course: String, private val k
     private val bySem = mutableStateMapOf<Int, List<Paper>>()
     var saved by mutableStateOf<List<Paper>>(emptyList()); private set
     private val savedListener = db.collection("users/$uid/saved").addSnapshotListener { s, _ ->
-        if (s != null) saved = s.documents.mapNotNull { it.paper() }.sortedByDescending { it.at }
+        if (s != null) saved = s.documents.mapNotNull { it.paper()?.placed(course) }.sortedByDescending { it.at }
     }
 
     /** Null until the first answer. An empty answer from an offline phone is not an answer. */
@@ -70,7 +70,9 @@ class Library(private val uid: String, private val course: String, private val k
     fun watch(sem: Int) {
         if (sem in listeners || !scope.isActive) return
         val courses = listOf(course, EVERYONE)
-        listeners[sem] = db.collection("papers").whereEqualTo("sem", sem).whereIn("course", courses).limit(500)
+        // First-year subjects are taught in either semester, depending on the branch.
+        val sems = if (sem <= 2) listOf(1, 2) else listOf(sem)
+        listeners[sem] = db.collection("papers").whereIn("sem", sems).whereIn("course", courses).limit(500)
             // Without the metadata changes, "still empty, and now certain" is never announced.
             .addSnapshotListener(MetadataChanges.INCLUDE) { s, e ->
                 if (e != null) {
@@ -83,9 +85,11 @@ class Library(private val uid: String, private val course: String, private val k
                         watch(sem)
                     }
                 } else if (s != null && (!s.metadata.isFromCache || sem !in bySem && !s.isEmpty)) {
+                    val list = s.documents.mapNotNull { it.paper()?.placed(course) }.filter { it.sem == sem }.sortedByDescending { it.at }
+                    if (s.metadata.isFromCache && list.isEmpty()) return@addSnapshotListener
                     if (!s.metadata.isFromCache) sure += sem
                     trouble = null
-                    bySem[sem] = s.documents.mapNotNull { it.paper() }.sortedByDescending { it.at }
+                    bySem[sem] = list
                 }
             }
         scope.launch {
@@ -138,14 +142,15 @@ class Library(private val uid: String, private val course: String, private val k
         throw Problem(why(e))
     }
 
-    suspend fun publish(p: Paper) {
-        web { Web.publish(p) }
+    suspend fun publish(new: Paper) {
+        web { Web.publish(new) }
+        val p = new.placed(course)
         // Shown at once, before the live list hears of it.
         val now = bySem[p.sem].orEmpty()
         if (p.course == course && now.none { it.id == p.id }) bySem[p.sem] = listOf(p) + now
         feed = listOf(p) + feed.orEmpty().filter { it.id != p.id }
         keep()
-        shared = shared?.let { listOf(p) + it }
+        shared = shared?.let { listOf(new) + it }
         tell(Did.Shared, p)
     }
 
@@ -156,13 +161,14 @@ class Library(private val uid: String, private val course: String, private val k
         shared = web { Web.mine(uid) }.sortedByDescending { it.at }
     }
 
-    suspend fun edit(p: Paper) {
-        web { Web.edit(listOf(p)) }
+    suspend fun edit(new: Paper) {
+        web { Web.edit(listOf(new)) }
+        val p = new.placed(course)
         for ((sem, list) in bySem.toMap()) if (list.any { it.id == p.id }) bySem[sem] = list.filter { it.id != p.id }
         if (p.course == course || p.course == EVERYONE) bySem[p.sem]?.let { bySem[p.sem] = (it + p).sortedByDescending { x -> x.at } }
         feed = feed?.map { if (it.id == p.id) p else it }
         keep()
-        shared = shared?.map { if (it.id == p.id) p else it }
+        shared = shared?.map { if (it.id == p.id) new else it }
         tell(Did.Edited, p)
     }
 
@@ -202,7 +208,7 @@ class Library(private val uid: String, private val course: String, private val k
             val o = JSONObject(kept.readText())
             if (o.getString("uid") == uid) {
                 val list = o.getJSONArray("papers")
-                feed = (0 until list.length()).map { paper(list.getJSONObject(it)) }
+                feed = (0 until list.length()).map { paper(list.getJSONObject(it)).placed(course) }
                 wholeAt = o.getLong("at")
                 seen = o.getLong("seen")
             }
@@ -225,7 +231,7 @@ class Library(private val uid: String, private val course: String, private val k
 
     /** All papers of one course, straight from the server. */
     suspend fun of(name: String): List<Paper> =
-        if (name == course) { refresh(); everyone().orEmpty().filter { it.course == course || it.course == EVERYONE } } else web { Web.course(listOf(name, EVERYONE)) }
+        if (name == course) { refresh(); everyone().orEmpty().filter { it.course == course || it.course == EVERYONE } } else web { Web.course(listOf(name, EVERYONE)) }.map { it.placed(name) }
 
     /** Fetches what is new everywhere, unless that was done a moment ago. Every few days it starts over, to notice what was taken down. */
     suspend fun refresh() = one.withLock { fetch() }
@@ -238,7 +244,7 @@ class Library(private val uid: String, private val course: String, private val k
             // All of the student's own course is kept, however much is shared elsewhere.
             val own = if (fresh && got.size >= MOST) Web.course(listOf(course, EVERYONE)) else emptyList()
             val (mine, others) = (if (fresh) got + own else got + feed.orEmpty()).distinctBy { it.id }.sortedByDescending { it.at }.partition { it.course == course || it.course == EVERYONE }
-            val list = (mine + others.take(MOST)).sortedByDescending { it.at }
+            val list = (mine.map { it.placed(course) } + others.take(MOST)).sortedByDescending { it.at }
             if (fresh) wholeAt = now
             feed = list
             feedAt = now

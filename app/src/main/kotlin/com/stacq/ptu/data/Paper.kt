@@ -9,12 +9,18 @@ const val EVERYONE = "All"
 val paperTypes = listOf("End semester", "Mid semester", "CAT", "Quiz", "Model exam")
 val noteTypes = listOf("Notes", "Question bank", "Slides", "Lab manual")
 
+private val months = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
 /** One shared file. [year] is the exam year, 0 for notes. */
 data class Paper(
     val id: String, val note: Boolean, val subject: String, val code: String, val course: String, val sem: Int,
     val type: String, val year: Int, val size: Long, val uid: String, val by: String, val at: Long,
 ) {
     val detail get() = if (year > 0) "$type $year" else type
+    /** The type without what may follow it, such as the month in "End semester, May". */
+    val base get() = type.substringBefore(',')
+    /** The month of the exam, 0 if it is not known. */
+    val month get() = months.indexOf(type.substringAfter(", ", "").take(3)) + 1
     fun matches(words: List<String>): Boolean {
         val hay = "$subject $code $type $year $by $course ${brief(course)} sem $sem semester $sem ${if (note) "notes study material" else "question paper"}".lowercase()
         // From the start of a word, so "cat" does not find "communication".

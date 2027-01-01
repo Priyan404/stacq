@@ -244,7 +244,7 @@ private fun Looks(face: Face, on: Int) {
 /** What to keep of a page. An empty group keeps everything. */
 data class Filter(val types: Set<String> = emptySet(), val sems: Set<Int> = emptySet(), val years: Set<Int> = emptySet(), val courses: Set<String> = emptySet(), val kinds: Set<String> = emptySet()) {
     val count get() = kinds.size + types.size + sems.size + years.size + courses.size
-    fun fits(p: Paper) = (kinds.isEmpty() || p.kind in kinds) && (types.isEmpty() || p.type in types) && (sems.isEmpty() || p.sem in sems) && (years.isEmpty() || p.year in years) &&
+    fun fits(p: Paper) = (kinds.isEmpty() || p.kind in kinds) && (types.isEmpty() || p.base in types) && (sems.isEmpty() || p.sem in sems) && (years.isEmpty() || p.year in years) &&
         // Something shared for every course is in each of them.
         (courses.isEmpty() || p.course in courses || p.course == EVERYONE)
 }
@@ -350,7 +350,7 @@ private fun List<Paper>.offers(s: Sort): List<String> = when (s) {
     // Only the saved page holds both.
     Sort.Kind -> map { it.kind }.distinct().sortedDescending().takeIf { it.size > 1 }.orEmpty()
     Sort.Semester -> map { it.sem }.distinct().sorted().map { "$it" }
-    Sort.Type -> (paperTypes + noteTypes).filter { t -> any { it.type == t } }
+    Sort.Type -> (paperTypes + noteTypes).filter { t -> any { it.base == t } }
     Sort.Year -> map { it.year }.filter { it > 0 }.distinct().sortedDescending().map { "$it" }
     Sort.Course -> map { it.course }.filter { it != EVERYONE }.distinct().sorted()
 }

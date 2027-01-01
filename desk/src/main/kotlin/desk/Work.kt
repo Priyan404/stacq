@@ -14,6 +14,7 @@ import org.apache.pdfbox.pdmodel.PDPageContentStream
 import org.apache.pdfbox.pdmodel.common.PDRectangle
 import org.apache.pdfbox.pdmodel.encryption.InvalidPasswordException
 import org.apache.pdfbox.pdmodel.graphics.image.JPEGFactory
+import org.json.JSONObject
 
 const val LIMIT = 25_000_000L
 
@@ -84,10 +85,18 @@ class Work(private val temp: File) {
 
     private fun skip(path: String, why: String) = synchronized(this) { skipped = skipped + (path to why) }
 
-    fun read(files: List<Pair<File, String>>) {
+    /** What a list named stacq.json says about the files beside it. These are taken whole and as listed. */
+    private val told = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
+
+    fun read(all: List<Pair<File, String>>) {
         if (busy) return
         busy = true
         done.set(0)
+        val (list, files) = all.partition { it.second.substringAfterLast('/').equals("stacq.json", true) }
+        for ((f, path) in list) try {
+            val o = JSONObject(f.readText())
+            for (k in o.keySet()) told[path.dropLast("stacq.json".length) + k] = o.getJSONObject(k)
+        } catch (_: org.json.JSONException) { skip(path, "This list cannot be read") }
         total = files.size
         Thread {
             try {
@@ -121,6 +130,8 @@ class Work(private val temp: File) {
         val n = doc.numberOfPages
         if (n == 0) throw IOException("no pages")
         Item.pages[sum] = n
+        // Notes that are listed have nothing left to find out.
+        if (told[path]?.optBoolean("note") == true) return (0 until n).map { Leaf(f, path, it, null, 0, sum) }
         val first = (0 until n.coerceAtMost(3)).map { reader.sheet(doc, it) }
         // Several papers are often scanned into one file; notes never need reading to the end.
         val far = if (first.any { cover(it).starts }) n.coerceAtMost(200) else 3
@@ -146,9 +157,15 @@ class Work(private val temp: File) {
         for (l in leaves) {
             val last = out.lastOrNull()?.last()
             val on = last != null && (if (l.index >= 0) last.sum == l.sum else last.index < 0 && folder(last.path) == folder(l.path))
-            if (on && l.sheet?.let { cover(it).starts } != true) out.last() += l else out += mutableListOf(l)
+            if (on && (told.containsKey(l.path) || l.sheet?.let { cover(it).starts } != true)) out.last() += l else out += mutableListOf(l)
         }
-        return out.map { Item(ids.incrementAndGet(), it) }
+        return out.map { l -> Item(ids.incrementAndGet(), l).also { i -> told[l[0].path]?.let { i.take(it) } } }
+    }
+
+    private fun Item.take(o: JSONObject) {
+        note = o.getBoolean("note"); subject = o.getString("subject"); code = o.getString("code"); course = o.getString("course")
+        sem = o.getInt("sem"); type = o.getString("type"); year = o.getInt("year")
+        mine += listOf("note", "subject", "code", "course", "sem", "type", "year")
     }
 
     @Synchronized private fun add(new: List<Item>) {

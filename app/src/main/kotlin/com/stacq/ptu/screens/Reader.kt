@@ -158,6 +158,7 @@ fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: susp
     var menu by remember { mutableStateOf(false) }
     var flagging by remember { mutableStateOf(false) }
     var again by remember { mutableIntStateOf(0) }
+    var list by remember { mutableStateOf<LazyListState?>(null) }
     BackHandler(open) { if (flagging) flagging = false else if (menu) menu = false else close(null) }
 
     // Nothing heavy happens while the page grows; the picture from the card stands in for it.
@@ -212,7 +213,7 @@ fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: susp
                     translationX = 12.dp.toPx() * (t - s)
                     translationY = 110.dp.toPx() * (t - s)
                 }
-            }) { Sheets(doc, page, top, mark, art) { sheet, down, middle -> stopped(Last(p.id, sheet, down, middle, doc.shapes.size)) } }
+            }) { Sheets(doc, page, top, mark, art, { list = it }) { sheet, down, middle -> stopped(Last(p.id, sheet, down, middle, doc.shapes.size)) } }
             if (art != null) Ghost(art, grown) { if (!shown) 1f else ((1 - grown()) * 4).coerceIn(0f, 1f) }
             if (doc == null && still) Column(Modifier.align(Alignment.Center).padding(36.dp).clip(com.kyant.shapes.RoundedRectangle(30.dp)).background(c.card).padding(20.dp), Arrangement.spacedBy(18.dp), Alignment.CenterHorizontally) {
                 if (problem == null) {
@@ -227,6 +228,8 @@ fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: susp
         }
 
         AnimatedVisibility(still && open, Modifier.fillMaxSize(), enter = fadeIn(tween(260)), exit = fadeOut(tween(110))) { Box(Modifier.fillMaxSize()) {
+        val sheets = pages?.shapes?.size ?: 0
+        if (sheets >= BOOK) list?.let { Grip(it, sheets, backdrop) }
         Row(Modifier.statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             GlassIconButton(Icons.close, "Close", { close(null) }, backdrop, boost = overPaper())
             GlassBar(backdrop, Modifier.weight(1f), overPaper()) {
@@ -327,7 +330,7 @@ private fun Ghost(art: ImageBitmap, grown: () -> Float, seen: () -> Float) = Box
 
 /** The pages, one under another. Two fingers zoom; when zoomed, one finger moves around. It opens at [top] of page [from], and with [mark] shows the place for a moment. */
 @Composable
-private fun Sheets(doc: Pages, from: Int, top: Float, mark: Boolean, art: ImageBitmap?, rests: (Int, Float, Int) -> Unit) {
+private fun Sheets(doc: Pages, from: Int, top: Float, mark: Boolean, art: ImageBitmap?, has: (LazyListState) -> Unit, rests: (Int, Float, Int) -> Unit) {
     var scale by remember { mutableFloatStateOf(1f) }
     var shift by remember { mutableStateOf(Offset.Zero) }
     BoxWithConstraints(
@@ -365,6 +368,7 @@ private fun Sheets(doc: Pages, from: Int, top: Float, mark: Boolean, art: ImageB
             val tall = with(density) { (constraints.maxWidth - 24.dp.toPx()) * (doc.shapes.getOrNull(start) ?: 1f) }
             LazyListState(start, with(density) { (tall * top - if (mark) 16.dp.toPx() else 0f).toInt().coerceAtLeast(0) })
         }
+        LaunchedEffect(list) { has(list) }
         val here = remember { Animatable(if (mark && top > 0f) 1f else 0f) }
         LaunchedEffect(Unit) {
             delay(1500)

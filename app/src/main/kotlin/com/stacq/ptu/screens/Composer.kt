@@ -520,7 +520,7 @@ private fun Steps(open: Boolean, state: StacqState, library: Library, startSem: 
 
                     Ask.Type -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         (if (note == true) noteTypes else paperTypes).chunked(2).forEach { two ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { two.forEach { t -> Tile(t, type == t, Modifier.weight(1f)) { pick(Ask.Type) { type = t } } } }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { two.forEach { t -> Tile(t, type.substringBefore(',') == t, Modifier.weight(1f)) { pick(Ask.Type) { type = t } } } }
                         }
                     }
 
