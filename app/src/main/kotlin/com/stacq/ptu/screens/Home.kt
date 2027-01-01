@@ -544,7 +544,7 @@ private fun Front(state: StacqState, library: Library, all: List<Paper>?, sem: I
     val notes = all.orEmpty().filter { it.note }
     val tall = (118 + 40 * LocalDensity.current.fontScale).dp
     LazyColumn(Modifier.fillMaxSize().background(Theme.colors.bg), feed, pagePadding()) {
-        item(key = "top") { Banners(state, library, sem, awake, Modifier.arrive(0), open, { go(1) }, { use(Tool.Department) }, { use(Tool.Find) }, share) }
+        item(key = "top") { Banners(state, library, sem, awake, { if (feed.firstVisibleItemIndex > 0) Float.MAX_VALUE else feed.firstVisibleItemScrollOffset.toFloat() }, Modifier.arrive(0), open, { go(1) }, { use(Tool.Department) }, { use(Tool.Find) }, share) }
         if (all == null && late) item(key = "late") {
             Label("Can't connect right now. " + (library.trouble ?: "Check your internet; this fills in by itself."), Theme.type.body, Theme.colors.muted, Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp))
         }

@@ -19,7 +19,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
@@ -34,6 +39,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
@@ -109,7 +115,7 @@ internal fun place(key: String, seed: Int, last: String?): Float = Random(seed *
  */
 @Composable
 fun Banners(
-    state: StacqState, library: Library, sem: Int, awake: Boolean, modifier: Modifier,
+    state: StacqState, library: Library, sem: Int, awake: Boolean, gone: () -> Float, modifier: Modifier,
     open: (Paper) -> Unit, papers: () -> Unit, department: () -> Unit, find: () -> Unit, share: () -> Unit,
 ) {
     val all = library.papers(sem)
@@ -155,7 +161,7 @@ fun Banners(
     }
     // One column for both, so that what is inside arrives with the page only once.
     Column(modifier) {
-        if (ready) Turning(next, fresh, tall, grown, awake) { state.front = it }
+        if (ready) Turning(next, fresh, tall, grown, awake, gone) { state.front = it }
         else {
             Box(Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(tall).pulse(RoundedRectangle(32.dp)))
             Spacer(Modifier.height(19.dp))
@@ -164,7 +170,7 @@ fun Banners(
 }
 
 @Composable
-private fun Turning(next: List<Ad>, fresh: List<Paper>, tall: Dp, grown: Float, awake: Boolean, first: (String) -> Unit) {
+private fun Turning(next: List<Ad>, fresh: List<Paper>, tall: Dp, grown: Float, awake: Boolean, gone: () -> Float, first: (String) -> Unit) {
     val opened = remember { System.currentTimeMillis() - 60_000 }
 
     var ads by remember { mutableStateOf(next) }
@@ -212,28 +218,50 @@ private fun Turning(next: List<Ad>, fresh: List<Paper>, tall: Dp, grown: Float, 
     // The words share the banner with a picture, so the very largest letters are held back a little.
     CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, grown)) {
         HorizontalPager(pager, Modifier.fillMaxWidth().height(tall), contentPadding = PaddingValues(horizontal = 16.dp), pageSpacing = 10.dp, beyondViewportPageCount = 1) { page ->
-            Banner(live[page % live.size]) { pager.getOffsetDistanceInPages(page) }
+            Banner(live[page % live.size], gone) { pager.getOffsetDistanceInPages(page) }
         }
     }
     Dots(live.size, pager.targetPage % live.size)
 }
 
+/** What is left of a banner whose top [gone] pixels have been scrolled away, with all its corners round. */
+private class Rolled(private val gone: Float) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        val left = (size.height - gone).coerceAtLeast(1f)
+        val round = RoundedRectangle(with(density) { minOf(32.dp, (left / 2).toDp()) }).createOutline(Size(size.width, left), layoutDirection, density)
+        return if (gone <= 0f) round else Outline.Generic(Path().apply { addOutline(round); translate(Offset(0f, gone)) })
+    }
+}
+
+/** It never goes under the header, where the page fades to white: it rolls up below it instead. */
 @Composable
-private fun Banner(ad: Ad, away: () -> Float) {
+private fun Banner(ad: Ad, gone: () -> Float, away: () -> Float) {
     val coat = ad.coat
-    Box(Modifier.fillMaxSize().press(ad.go).semantics(mergeDescendants = true) { role = Role.Button }.clip(RoundedRectangle(32.dp)).background(coat.ground)) {
-        Image(painterResource(coat.art), null, Modifier.fillMaxSize(), Alignment.CenterEnd, ContentScale.Crop)
-        ad.paper?.let { p -> if (p.note) Notebook(p, away) else Clipped(p, away) }
-        Column(Modifier.fillMaxHeight().fillMaxWidth(if (ad.paper?.note == true) 0.52f else if (coat == Coat.Find && LocalConfiguration.current.screenWidthDp < 390) 0.46f else if (ad.paper != null) 0.55f else 0.60f).padding(start = 22.dp, top = 20.dp, bottom = 18.dp).graphicsLayer { translationX = away() * 26.dp.toPx() }) {
-            Label(ad.over, Theme.type.strong.copy(fontSize = 14.sp, lineHeight = 18.sp), coat.ink, maxLines = 2)
-            Box(Modifier.weight(1f).padding(top = 5.dp, bottom = 8.dp)) {
-                BasicText(
-                    ad.head, style = Theme.type.hero.copy(color = coat.ink, fontSize = 28.sp, lineHeight = 1.06.em(), letterSpacing = (-0.9).sp), maxLines = 3, overflow = TextOverflow.Ellipsis,
-                    autoSize = TextAutoSize.StepBased(17.sp, 28.sp, 1.sp),
-                )
-            }
-            Box(Modifier.clip(Capsule()).background(coat.pill).heightIn(min = 38.dp).padding(horizontal = 16.dp), Alignment.Center) {
-                Label(ad.act, Theme.type.strong.copy(fontSize = 15.sp, lineHeight = 19.sp), coat.onPill, maxLines = 1)
+    Box(Modifier.fillMaxSize().press(ad.go).semantics(mergeDescendants = true) { role = Role.Button }.graphicsLayer {
+        val g = gone().coerceIn(0f, size.height)
+        shape = Rolled(g)
+        clip = true
+        alpha = ((size.height - g) / 64.dp.toPx()).coerceIn(0f, 1f)
+    }.background(coat.ground)) {
+        // What is on it follows at half the speed, and is gone before the edge cuts far into it.
+        Box(Modifier.fillMaxSize().graphicsLayer {
+            val g = gone().coerceIn(0f, size.height)
+            translationY = g * 0.5f
+            alpha = (1f - (g / size.height - 0.36f) / 0.32f).coerceIn(0f, 1f)
+        }) {
+            Image(painterResource(coat.art), null, Modifier.fillMaxSize(), Alignment.CenterEnd, ContentScale.Crop)
+            ad.paper?.let { p -> if (p.note) Notebook(p, away) else Clipped(p, away) }
+            Column(Modifier.fillMaxHeight().fillMaxWidth(if (ad.paper?.note == true) 0.52f else if (coat == Coat.Find && LocalConfiguration.current.screenWidthDp < 390) 0.46f else if (ad.paper != null) 0.55f else 0.60f).padding(start = 22.dp, top = 20.dp, bottom = 18.dp).graphicsLayer { translationX = away() * 26.dp.toPx() }) {
+                Label(ad.over, Theme.type.strong.copy(fontSize = 14.sp, lineHeight = 18.sp), coat.ink, maxLines = 2)
+                Box(Modifier.weight(1f).padding(top = 5.dp, bottom = 8.dp)) {
+                    BasicText(
+                        ad.head, style = Theme.type.hero.copy(color = coat.ink, fontSize = 28.sp, lineHeight = 1.06.em(), letterSpacing = (-0.9).sp), maxLines = 3, overflow = TextOverflow.Ellipsis,
+                        autoSize = TextAutoSize.StepBased(17.sp, 28.sp, 1.sp),
+                    )
+                }
+                Box(Modifier.clip(Capsule()).background(coat.pill).heightIn(min = 38.dp).padding(horizontal = 16.dp), Alignment.Center) {
+                    Label(ad.act, Theme.type.strong.copy(fontSize = 15.sp, lineHeight = 19.sp), coat.onPill, maxLines = 1)
+                }
             }
         }
     }
