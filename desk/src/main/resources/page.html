@@ -44,6 +44,7 @@ select option { color: #111; background: #fff; }
 .tabs button { padding: 8px 15px; } .tabs button.on { background: var(--pen); color: var(--onpen); }
 .many { display: flex; gap: 8px; align-items: center; padding: 10px 14px; margin-bottom: 10px; border-radius: 20px; flex-wrap: wrap; }
 .many select, .many input { width: auto; } .many span { font-weight: 600; margin-right: 4px; }
+.many .every { display: flex; align-items: center; gap: 10px; font-weight: 600; cursor: pointer; margin-right: 12px; } .many .every input { width: 20px; height: 20px; accent-color: var(--ink); }
 .item { display: grid; grid-template-columns: 24px 118px 1fr; gap: 16px; padding: 14px 18px; align-items: center; }
 .item + .item { border-top: 1px solid var(--line); }
 .item img, .item .none { width: 118px; height: 78px; object-fit: cover; object-position: top; border-radius: 12px; background: var(--sunken); border: 1px solid var(--line); display: block; }
@@ -234,10 +235,14 @@ function draw() {
 function many(seen) {
   const open = seen.filter((i) => ['new', 'failed'].includes(i.state)), box = $('many');
   box.hidden = open.length < 2;
-  if (box.contains(document.activeElement)) return;
+  const on = open.filter((i) => can(i) && (picked.get(i.id) ?? !i.twin)).length, able = open.filter(can).length;
+  const every = box.querySelector('input');
+  if (every) { every.checked = on > 0 && on === able; every.indeterminate = on > 0 && on < able; every.disabled = !able; }
+  if (every && box.contains(document.activeElement)) return;
   const ids = () => now.items.filter((i) => (tab === 'all' || group(i) === tab) && ['new', 'failed'].includes(i.state)).map((i) => i.id);
   const all = (name, label, list, read = (v) => v) => el('select', { ariaLabel: label + ' for all shown', onchange: (e) => { const v = e.target.value; e.target.blur(); if (v !== '' && confirm(`Set this for all ${ids().length} shown here?`)) tell('/set', { ids: ids(), [name]: read(v) }); else draw(); } }, ...options([['', label], ...list], ''));
-  box.replaceChildren(el('span', { textContent: `Set for all ${open.length} shown` }), all('course', 'Course', courseOptions().slice(1)), all('sem', 'Semester', semOptions('').slice(1), Number), all('type', 'Type', typeOptions(null).slice(1)),
+  const tick = el('input', { type: 'checkbox', checked: on > 0 && on === able, indeterminate: on > 0 && on < able, disabled: !able, onchange: (e) => { const to = e.target.checked; for (const i of now.items) if ((tab === 'all' || group(i) === tab) && can(i)) picked.set(i.id, to); e.target.blur(); draw(); } });
+  box.replaceChildren(el('label', { className: 'every' }, tick, 'Select all'), el('span', { textContent: `Set for all ${open.length} shown` }), all('course', 'Course', courseOptions().slice(1)), all('sem', 'Semester', semOptions('').slice(1), Number), all('type', 'Type', typeOptions(null).slice(1)),
     all('year', 'Year', Array.from({ length: 15 }, (_, k) => [config.year - k, config.year - k]), Number));
 }
 

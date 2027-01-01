@@ -65,7 +65,7 @@ class Item(val id: Int, val leaves: List<Leaf>) {
 class Work(private val temp: File) {
     val inbox = File(temp, "in").apply { mkdirs() }
     private val built = File(temp, "out").apply { mkdirs() }
-    private val kept = File(System.getenv("LOCALAPPDATA") ?: System.getProperty("user.home"), "Stacq/shared.txt")
+    private val kept = File(System.getenv("LOCALAPPDATA") ?: System.getProperty("user.home"), if (Place.local) "Stacq/tried.txt" else "Stacq/shared.txt")
     private val before: MutableSet<String> = java.util.Collections.synchronizedSet(if (kept.exists()) kept.readLines().toMutableSet() else mutableSetOf())
     private val reader by lazy { Reader(temp) }
     private val ids = AtomicInteger()
