@@ -210,7 +210,7 @@ class Files(private val context: Context) {
         android.util.Log.w("Stacq", "files: $code $said")
         throw Problem(
             when (code) {
-                403 if said == "Blocked" -> "You cannot share files at the moment. You can ask why in Help."
+                403 if said == "Blocked" -> "You cannot share files at the moment. To ask why, use Report a problem."
                 401, 403 -> "The file server did not accept this account. Sign out and in again."
                 413 -> "That file is too large."
                 429 -> "Too many files at once. Wait a minute and try again."
