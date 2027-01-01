@@ -116,6 +116,16 @@ class CoverTest {
         of("B.TECH DEGREE EXAMINATION - MAY 2016", "Subject Code & Name: CS201 - THEORY OF KITES").let { assertEquals(listOf("Theory of Kites", "CS201"), listOf(it.subject, it.code)) }
     }
 
+    @Test fun bannersTakeTurnsAtBeingFirst() {
+        val keys = listOf("x7Kq0", "pP93a", "welcome", "missing", "find", "share")
+        var last = ""
+        val first = (1..6000).map { seed -> keys.minBy { com.stacq.ptu.screens.place(it, seed * 7919, last) }.also { assertTrue(it != last); last = it } }
+        for (k in keys) assertTrue(k, first.count { it == k } in 800..1200)
+        // One that comes later leaves the order of the others alone.
+        fun order(l: List<String>) = l.sortedBy { com.stacq.ptu.screens.place(it, 42, null) }
+        assertEquals(order(keys), order(keys + "late") - "late")
+    }
+
     @Test fun theNewCourse() {
         val ai = "Artificial Intelligence and Data Science"
         val all = known(emptyList())

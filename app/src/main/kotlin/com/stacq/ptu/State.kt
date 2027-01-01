@@ -149,6 +149,10 @@ class StacqState(private val prefs: SharedPreferences, val files: Files, val aut
 
     var look by mutableStateOf(Look.entries[prefs.getInt("look", 0)]); private set
     var frost by mutableFloatStateOf(prefs.getFloat("frost", 0.35f)); private set
+    /** The banner that came first when Stacq was last opened, so that another one does next time. */
+    var front: String
+        get() = prefs.getString("front", "").orEmpty()
+        set(key) = prefs.edit { putString("front", key) }
     var seen by mutableLongStateOf(prefs.getLong("seen", 0)); private set
 
     /** Opened as soon as the student is known, so home is already filled when the splash ends. */

@@ -15,6 +15,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,9 +57,11 @@ import com.stacq.ptu.ui.Glide
 import com.stacq.ptu.ui.Label
 import com.stacq.ptu.ui.Theme
 import com.stacq.ptu.ui.press
+import com.stacq.ptu.ui.pulse
 import com.stacq.ptu.ui.short
 import java.util.Calendar
 import kotlin.math.roundToInt
+import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -87,10 +91,21 @@ private class Ad(val key: String, val coat: Coat, val over: String, val head: St
 private const val NEW = 14L * 86_400_000
 private const val MOST = 3
 private const val STAY = 5200L
+/** How long the banners wait for the papers, so that any of them can be the first. */
+private const val WAIT = 900L
+
+/** The order of the banners: another one each time Stacq is opened. Turning the phone or changing tabs keeps it. */
+private object Turn {
+    var seed by mutableIntStateOf(Random.nextInt())
+    var last: String? = null
+}
+
+/** Where a banner stands in the order of [seed]. Each has a place of its own, so one that comes later does not move the others. The one that was first [last] time goes to the end. */
+internal fun place(key: String, seed: Int, last: String?): Float = Random(seed * 31 + key.hashCode()).nextFloat() + if (key == last) 1f else 0f
 
 /**
- * Banners that take turns at the top of home. Whatever was shared lately for this student
- * gets one by itself and comes first; the others lead to what the app can do.
+ * Banners that take turns at the top of home, in a new order each time. Whatever was shared lately
+ * for this student gets one by itself; the others lead to what the app can do.
  */
 @Composable
 fun Banners(
@@ -106,13 +121,16 @@ fun Banners(
         }
     }
     val listed = state.office?.lists?.get(state.course).orEmpty()
+    var counted by remember { mutableStateOf(false) }
     val missing by produceState<Int?>(null, state.course, sem, all, listed) {
         value = all?.let { l -> withContext(Dispatchers.Default) { terms(state.course, l, listed).find { it.sem == sem }?.takeIf { it.all > 0 }?.let { it.all - it.have } } }
+        if (all != null) counted = true
     }
     val fresh = remember(all, own) {
         val since = System.currentTimeMillis() - NEW
         (own.orEmpty() + all.orEmpty()).distinctBy { it.id }.filter { it.at > since }.sortedByDescending { it.at }.take(MOST)
     }
+    if (Turn.last == null) Turn.last = state.front
     val next = buildList {
         for (p in fresh) add(Ad(p.id, if (p.note) Coat.Notes else Coat.Paper, if (p.note) "New ${p.type.lowercase()}, ${ago(p.at)}" else "New, ${short(p.type)} ${p.year}", p.subject, if (p.note) "Read it" else "Open paper", p) { open(p) })
         add(Ad("welcome", Coat.Welcome, "${greeting(hour)}, ${state.name.trim().substringBefore(' ')}", "Let’s learn together.", "Browse papers", go = papers))
@@ -121,24 +139,55 @@ fun Banners(
         }
         add(Ad("find", Coat.Find, "Find in papers", "Search inside every paper.", "Try it", go = find))
         add(Ad("share", Coat.Share, "Help your juniors", "Got last year’s paper?", "Share it", go = share))
+    }.sortedBy { place(it.key, Turn.seed, Turn.last) }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        Turn.last = state.front
+        Turn.seed = Random.nextInt()
     }
+
+    val d = LocalDensity.current
+    val grown = d.fontScale.coerceIn(1f, 1.1f)
+    val tall = (198 * grown).dp
+    var ready by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(counted) {
+        if (!counted) delay(WAIT)
+        ready = true
+    }
+    // One column for both, so that what is inside arrives with the page only once.
+    Column(modifier) {
+        if (ready) Turning(next, fresh, tall, grown, awake) { state.front = it }
+        else {
+            Box(Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(tall).pulse(RoundedRectangle(32.dp)))
+            Spacer(Modifier.height(19.dp))
+        }
+    }
+}
+
+@Composable
+private fun Turning(next: List<Ad>, fresh: List<Paper>, tall: Dp, grown: Float, awake: Boolean, first: (String) -> Unit) {
+    val opened = remember { System.currentTimeMillis() - 60_000 }
 
     var ads by remember { mutableStateOf(next) }
     // So many pages that nobody reaches an end.
     val start = { n: Int -> n * 2000 }
     val pager = rememberPagerState(start(next.size)) { Int.MAX_VALUE / 4 }
     val keys = next.map { it.key }
-    LaunchedEffect(keys) {
+    var turn by remember { mutableIntStateOf(Turn.seed) }
+    LaunchedEffect(Turn.seed) { first(keys.first()) }
+    LaunchedEffect(keys, Turn.seed) {
         val before = ads.map { it.key }
-        if (before == keys) return@LaunchedEffect
+        val turned = turn != Turn.seed
+        if (before == keys && !turned) return@LaunchedEffect
+        turn = Turn.seed
         // The one on show stays where it is while the others are put in order around it.
-        val at = keys.indexOf(before[pager.currentPage % before.size]).coerceAtLeast(0)
+        val at = if (turned) 0 else keys.indexOf(before[pager.currentPage % before.size]).coerceAtLeast(0)
         ads = next
         pager.requestScrollToPage(start(keys.size) + at)
-        // Something new has just arrived: show it.
-        if (keys.first() !in before) {
+        // Something was shared just now: show it.
+        val new = if (turned) -1 else keys.indexOf(fresh.firstOrNull { it.id !in before && it.at > opened }?.id)
+        if (new >= 0) {
             delay(500)
-            pager.animateScrollToPage(start(keys.size), animationSpec = tween(760, easing = Glide))
+            pager.animateScrollToPage(start(keys.size) + if (new < at) new + keys.size else new, animationSpec = tween(760, easing = Glide))
         }
     }
     // The words may change while the banners stay the same ones.
@@ -160,17 +209,13 @@ fun Banners(
         }
     }
 
-    val d = LocalDensity.current
-    val grown = d.fontScale.coerceIn(1f, 1.1f)
-    Column(modifier) {
-        // The words share the banner with a picture, so the very largest letters are held back a little.
-        CompositionLocalProvider(LocalDensity provides Density(d.density, grown)) {
-            HorizontalPager(pager, Modifier.fillMaxWidth().height((198 * grown).dp), contentPadding = PaddingValues(horizontal = 16.dp), pageSpacing = 10.dp, beyondViewportPageCount = 1) { page ->
-                Banner(live[page % live.size]) { pager.getOffsetDistanceInPages(page) }
-            }
+    // The words share the banner with a picture, so the very largest letters are held back a little.
+    CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, grown)) {
+        HorizontalPager(pager, Modifier.fillMaxWidth().height(tall), contentPadding = PaddingValues(horizontal = 16.dp), pageSpacing = 10.dp, beyondViewportPageCount = 1) { page ->
+            Banner(live[page % live.size]) { pager.getOffsetDistanceInPages(page) }
         }
-        Dots(live.size, pager.targetPage % live.size)
     }
+    Dots(live.size, pager.targetPage % live.size)
 }
 
 @Composable
