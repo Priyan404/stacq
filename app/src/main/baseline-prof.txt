@@ -1,0 +1,4 @@
+HSPLcom/stacq/ptu/**->**(**)**
+HSPLcom/kyant/**->**(**)**
+Lcom/stacq/ptu/**;
+Lcom/kyant/**;

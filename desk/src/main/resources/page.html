@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stacq bulk upload</title>
+<link rel="icon" href="data:,">
+<style>
+:root { --bg: #f1f1f4; --card: #fff; --ink: #0b0b0d; --muted: #6a6a71; --line: #e5e5ea; --sunken: #ececf0; --pen: #0b0b0d; --onpen: #fff; --need: #c2410c; --red: #c62828; --green: #12833f; }
+@media (prefers-color-scheme: dark) { :root { --bg: #000; --card: #141417; --ink: #f5f5f7; --muted: #9a9aa2; --line: #29292e; --sunken: #222227; --pen: #f5f5f7; --onpen: #0b0b0d; --need: #fb923c; --red: #ff6b6b; --green: #3ecf7a; } }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+button, input, select { font: inherit; color: inherit; }
+button { border: 0; border-radius: 99px; padding: 10px 18px; background: var(--sunken); font-weight: 600; cursor: pointer; transition: transform .15s, opacity .15s; }
+button:active { transform: scale(.97); }
+button:disabled { opacity: .4; cursor: default; }
+button.main { background: var(--pen); color: var(--onpen); }
+button.link { background: none; padding: 4px 6px; color: var(--muted); font-weight: 500; }
+button.link:hover { color: var(--ink); }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+header { display: flex; align-items: center; gap: 12px; padding: 22px 28px 8px; max-width: 1240px; margin: auto; }
+h1 { font-size: 28px; letter-spacing: -.6px; margin: 0; flex: 1; }
+main { max-width: 1240px; margin: auto; padding: 12px 28px 130px; }
+.card { background: var(--card); border-radius: 26px; }
+.gate { max-width: 420px; margin: 9vh auto; padding: 34px; text-align: center; }
+.gate h2 { margin: 0 0 6px; font-size: 22px; letter-spacing: -.3px; }
+.gate p, .drop p { color: var(--muted); margin: 0 0 20px; }
+.gate form { display: grid; gap: 10px; margin-top: 14px; }
+.gate button { width: 100%; padding: 13px; }
+input, select { background: var(--sunken); border: 1.5px solid transparent; border-radius: 12px; padding: 8px 10px; min-width: 0; width: 100%; }
+input:focus, select:focus { border-color: var(--ink); outline: none; }
+select option { color: #111; background: #fff; }
+.drop { padding: 44px 24px; text-align: center; border: 2px dashed transparent; }
+.drop.over { border-color: var(--ink); }
+.drop h2 { margin: 0 0 6px; font-size: 20px; }
+.drop .row { display: flex; gap: 10px; justify-content: center; }
+.drop.small { padding: 16px 20px; display: flex; align-items: center; gap: 14px; text-align: left; }
+.drop.small h2 { font-size: 15px; margin: 0; } .drop.small p { display: none; } .drop.small > div:first-child { flex: 1; }
+.bar { height: 6px; border-radius: 9px; background: var(--sunken); overflow: hidden; margin-top: 12px; }
+.bar i { display: block; height: 100%; width: 0; background: var(--ink); border-radius: 9px; transition: width .4s; }
+.status { padding: 18px 22px; margin-top: 12px; }
+.tabs { display: flex; gap: 8px; margin: 22px 0 10px; flex-wrap: wrap; align-items: center; }
+.tabs button { padding: 8px 15px; } .tabs button.on { background: var(--pen); color: var(--onpen); }
+.many { display: flex; gap: 8px; align-items: center; padding: 10px 14px; margin-bottom: 10px; border-radius: 20px; flex-wrap: wrap; }
+.many select, .many input { width: auto; } .many span { font-weight: 600; margin-right: 4px; }
+.item { display: grid; grid-template-columns: 24px 118px 1fr; gap: 16px; padding: 14px 18px; align-items: center; }
+.item + .item { border-top: 1px solid var(--line); }
+.item img, .item .none { width: 118px; height: 78px; object-fit: cover; object-position: top; border-radius: 12px; background: var(--sunken); border: 1px solid var(--line); display: block; }
+.item input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--ink); }
+.top { display: flex; gap: 10px; align-items: baseline; margin-bottom: 8px; color: var(--muted); font-size: 13px; }
+.top b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 46%; }
+.top .say { flex: 1; font-weight: 600; } .say.need { color: var(--need); } .say.bad { color: var(--red); } .say.good { color: var(--green); }
+.fields { display: grid; grid-template-columns: 100px minmax(170px, 2.4fr) 100px 112px 88px 138px 72px; gap: 8px; }
+.need-it { border-color: var(--need); }
+.guess { border-style: dashed; border-color: var(--muted); }
+.done .fields, .done img { opacity: .55; }
+footer { position: fixed; left: 0; right: 0; bottom: 0; padding: 14px 28px 18px; display: flex; justify-content: center; pointer-events: none; }
+footer .card { pointer-events: auto; display: flex; align-items: center; gap: 14px; padding: 12px 14px 12px 22px; box-shadow: 0 10px 40px #0003; border-radius: 99px; }
+.skipped { padding: 16px 22px; margin-top: 12px; color: var(--muted); font-size: 14px; } .skipped summary { cursor: pointer; font-weight: 600; color: var(--ink); }
+.error { color: var(--red); font-weight: 600; margin-top: 12px; }
+@media (max-width: 1080px) { .fields { grid-template-columns: repeat(4, 1fr); } }
+</style>
+</head>
+<body>
+<header><h1>Bulk upload</h1><span id="who"></span><button id="out" class="link" hidden>Sign out</button></header>
+<main>
+  <section id="gate" class="card gate" hidden>
+    <h2>Sign in to Stacq</h2>
+    <p>Papers are shared under your name.</p>
+    <button id="google" class="main">Continue with Google</button>
+    <form id="mailform"><input id="mail" type="email" placeholder="name@ptuniv.edu.in" aria-label="College mail" autocomplete="username"><input id="pass" type="password" placeholder="Password" aria-label="Password" autocomplete="current-password"><button>Use email</button></form>
+    <div id="gateerror" class="error" role="alert"></div>
+  </section>
+  <section id="work" hidden>
+    <div id="drop" class="card drop">
+      <div><h2>Drop a folder of papers here</h2><p>PDFs and photos, as many as you like. Nothing is shared until you say so.</p></div>
+      <div class="row"><button id="folder" class="main">Choose folder</button><button id="files">Choose files</button></div>
+      <input id="infolder" type="file" webkitdirectory multiple hidden><input id="infiles" type="file" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,.bmp,.heic" hidden>
+    </div>
+    <div id="status" class="card status" hidden role="status"><span id="saying"></span><div class="bar"><i id="far"></i></div></div>
+    <details id="skipped" class="card skipped" hidden><summary></summary><ul></ul></details>
+    <div id="tabs" class="tabs" hidden></div>
+    <div id="many" class="card many" hidden></div>
+    <div id="list" class="card"></div>
+    <div id="error" class="error" role="alert"></div>
+  </section>
+</main>
+<footer id="foot" hidden><div class="card"><span id="count"></span><button id="stop" hidden>Stop</button><button id="send" class="main">Share</button></div></footer>
+<datalist id="names"></datalist>
+<script type="module">
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/12.8.0/firebase-app.js';
+import { getAuth, connectAuthEmulator, onAuthStateChanged, signInWithPopup, GoogleAuthProvider, signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/12.8.0/firebase-auth.js';
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, set = {}, ...inside) => { const e = Object.assign(document.createElement(tag), set); e.append(...inside); return e; };
+const post = async (path, body = {}) => {
+  const r = await fetch(path, { method: 'POST', headers: { 'X-Stacq': '1' }, body: body instanceof Blob ? body : JSON.stringify(body) });
+  if (!r.ok) throw Error(await r.text());
+  return path.startsWith('/file') ? null : r.json();
+};
+let config = await (await fetch('/config')).json();
+let now = { items: [], skipped: [] }, tab = 'all', sending = 0;
+const picked = new Map(); // By hand; without an entry, whatever is ready is chosen.
+const rows = new Map();
+
+// ---- Signing in ----
+const auth = getAuth(initializeApp({ apiKey: config.key, authDomain: config.project + '.firebaseapp.com', projectId: config.project }));
+if (config.local) connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+const friendly = (e) => ({ 'auth/popup-closed-by-user': '', 'auth/cancelled-popup-request': '', 'auth/popup-blocked': 'Your browser blocked the Google window. Allow pop-ups for this page and try again.',
+  'auth/invalid-credential': 'That mail and password do not match.', 'auth/network-request-failed': 'No internet connection. Connect and try again.', 'auth/too-many-requests': 'Too many tries. Wait a few minutes.' })[e.code] ?? e.message;
+const trying = async (work) => { $('gateerror').textContent = ''; try { await work(); } catch (e) { $('gateerror').textContent = friendly(e); } };
+$('google').onclick = () => trying(() => signInWithPopup(auth, new GoogleAuthProvider().setCustomParameters({ hd: 'ptuniv.edu.in', prompt: 'select_account' })));
+$('mailform').onsubmit = (e) => { e.preventDefault(); trying(() => signInWithEmailAndPassword(auth, $('mail').value.trim(), $('pass').value)); };
+$('out').onclick = async () => { await post('/logout'); await signOut(auth); };
+onAuthStateChanged(auth, async (user) => {
+  let ok = false;
+  if (user) try { show(await post('/login', { refresh: user.refreshToken })); config = await (await fetch('/config')).json(); names(); ok = true; }
+  catch (e) { $('gateerror').textContent = e.message; await signOut(auth); }
+  if (!user && !ok) now.who = null;
+  $('gate').hidden = ok; $('work').hidden = $('out').hidden = !ok;
+  $('who').textContent = ok ? now.who.name : '';
+  if (!ok) $('foot').hidden = true;
+});
+const names = () => $('names').replaceChildren(...config.subjects.map((value) => el('option', { value })));
+
+// ---- Bringing files in ----
+$('folder').onclick = () => $('infolder').click();
+$('files').onclick = () => $('infiles').click();
+for (const id of ['infolder', 'infiles']) $(id).onchange = (e) => { bring([...e.target.files].map((f) => [f, f.webkitRelativePath || f.name])); };
+const drop = $('drop');
+addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+addEventListener('dragleave', (e) => { if (!e.relatedTarget) drop.classList.remove('over'); });
+addEventListener('drop', async (e) => {
+  e.preventDefault(); drop.classList.remove('over');
+  if (!now.who) return;
+  const out = [];
+  const walk = async (entry, at) => {
+    if (entry.isFile) out.push([await new Promise((ok, no) => entry.file(ok, no)), at + entry.name]);
+    else { const r = entry.createReader(); for (;;) { const some = await new Promise((ok, no) => r.readEntries(ok, no)); if (!some.length) break; for (const x of some) await walk(x, at + entry.name + '/'); } }
+  };
+  for (const x of [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry()).filter(Boolean)) await walk(x, '');
+  bring(out);
+});
+async function bring(files) {
+  files = files.filter(([, path]) => !/(^|\/)(\.|desktop\.ini|thumbs\.db)/i.test(path));
+  if (!files.length || now.busy || sending) return;
+  $('error').textContent = '';
+  sending = files.length;
+  try {
+    let n = 0;
+    for (const [f, path] of files) { say(`Bringing in ${++n} of ${files.length}`, n / files.length); await post('/file?path=' + encodeURIComponent(path), f); }
+    show(await post('/read'));
+  } catch (e) { $('error').textContent = e.message; } finally { sending = 0; $('infolder').value = $('infiles').value = ''; draw(); }
+}
+const say = (text, far) => { $('status').hidden = !text; $('saying').textContent = text; $('far').style.width = (far * 100).toFixed(1) + '%'; };
+
+// ---- The list ----
+const words = { note: 'what it is', subject: 'subject', course: 'course', sem: 'semester', type: 'type', year: 'year' };
+const group = (i) => i.state === 'done' ? 'done' : i.state === 'failed' || i.problem ? 'needs' : i.state !== 'new' ? 'ready' : i.twin ? 'twin' : i.missing.length ? 'needs' : 'ready';
+const can = (i) => ['new', 'failed'].includes(i.state) && !i.missing.length && i.ready && i.problem !== 'Larger than 25 MB';
+const chosen = (i) => can(i) && (picked.get(i.id) ?? !i.twin);
+const tell = async (path, body) => { try { $('error').textContent = ''; show(await post(path, body)); } catch (e) { $('error').textContent = e.message; } };
+const courseOptions = () => [['', 'Course'], [config.everyone, 'All courses'], ...config.courses.map(([c, s]) => [c, s])];
+const options = (list, value) => list.map(([v, t]) => el('option', { value: v, textContent: t, selected: String(v) === String(value) }));
+const semOptions = (course) => [[0, 'Sem'], ...Array.from({ length: config.courses.find(([c]) => c === course)?.[2] ?? 8 }, (_, k) => [k + 1, 'Sem ' + (k + 1)])];
+const typeOptions = (note) => [['', 'Type'], ...(note === null ? [...config.papers, ...config.notes] : note ? config.notes : config.papers).map((t) => [t, t])];
+
+function row(i) {
+  const send = (o) => tell('/set', { ids: [i.id], ...o });
+  const open = ['new', 'failed'].includes(i.state);
+  const field = (name, e) => { e.disabled = !open; if (open && i.missing.includes(name)) e.classList.add('need-it'); else if (i.guessed.includes(name)) { e.classList.add('guess'); e.title = 'Taken from the file or folder name'; } return e; };
+  const pick = (name, label, list, value, read = (v) => v) => field(name, el('select', { ariaLabel: label, onchange: (e) => send({ [name]: read(e.target.value) }) }, ...options(list, value)));
+  const type = (name, label, value, read = (v) => v, extra = {}) => field(name, el('input', { ariaLabel: label, placeholder: label, value, onchange: (e) => send({ [name]: read(e.target.value) }), onkeydown: (e) => { if (e.key === 'Enter') e.target.blur(); }, ...extra }));
+  const subject = type('subject', 'Subject', i.subject, undefined, { maxLength: 60 });
+  subject.setAttribute('list', 'names');
+  const [text, kind] = i.state === 'done' ? ['Shared', 'good'] : i.state === 'sending' ? ['Sharing', ''] : i.state === 'waiting' ? ['Waiting its turn', ''] : i.problem ? [i.problem, 'bad'] : i.twin ? [i.twin, 'need']
+    : i.missing.length ? ['Needs ' + i.missing.map((m) => words[m]).join(', '), 'need'] : ['Ready' + (i.asked ? `, ${i.asked} questions read` : ''), 'good'];
+  const before = now.items[now.items.findIndex((x) => x.id === i.id) - 1];
+  return el('div', { className: 'item ' + i.state },
+    el('input', { type: 'checkbox', checked: chosen(i) || (picked.get(i.id) === true), disabled: !open, ariaLabel: 'Choose ' + i.name, onchange: (e) => { picked.set(i.id, e.target.checked); draw(); } }),
+    i.ready ? el('a', { href: '/pdf?id=' + i.id, target: '_blank', title: 'Open' }, el('img', { src: '/thumb?id=' + i.id, alt: 'First page', loading: 'lazy' })) : el('div', { className: 'none' }),
+    el('div', {},
+      el('div', { className: 'top' }, el('b', { textContent: i.name, title: i.name }), el('span', { textContent: i.pages === 1 ? '1 page' : i.pages + ' pages' }), el('span', { className: 'say ' + kind, textContent: text }),
+        ...(open && before && ['new', 'failed'].includes(before.state) ? [el('button', { className: 'link', textContent: 'Join to the one above', onclick: () => tell('/join', { id: i.id }) })] : []),
+        ...(open && i.pages > 1 && i.pages <= 60 ? [el('button', { className: 'link', textContent: 'Split pages', onclick: () => tell('/split', { id: i.id }) })] : []),
+        ...(i.state === 'waiting' || i.state === 'sending' ? [] : [el('button', { className: 'link', textContent: 'Remove', onclick: () => tell('/drop', { ids: [i.id] }) })])),
+      el('div', { className: 'fields' },
+        pick('note', 'What it is', [['', 'What is it?'], ['false', 'Paper'], ['true', 'Material']], i.note === null ? '' : String(i.note), (v) => v === 'true'),
+        subject,
+        type('code', 'Code', i.code, undefined, { maxLength: 12 }),
+        pick('course', 'Course', courseOptions(), i.course),
+        pick('sem', 'Semester', semOptions(i.course), i.sem, Number),
+        pick('type', 'Type', typeOptions(i.note), i.type),
+        i.note === true ? el('span') : type('year', 'Year', i.year || '', (v) => Number(v) || 0, { inputMode: 'numeric', maxLength: 4 }))));
+}
+
+function draw() {
+  if (!now.who) return;
+  const items = now.items, some = items.length > 0;
+  drop.classList.toggle('small', some);
+  if (!sending) say(now.busy ? (now.done < now.total ? `Reading ${now.done + 1} of ${now.total}` : 'Putting pages together') : now.left ? (now.hold || `Sharing, ${now.left} left, about ${Math.max(1, Math.round(now.left * 6.5 / 60))} min. Keep this page open.`) : '',
+    now.busy ? now.done / Math.max(1, now.total) : 1 - now.left / Math.max(1, items.filter((i) => ['waiting', 'sending', 'done'].includes(i.state)).length));
+  $('folder').disabled = $('files').disabled = now.busy || sending > 0;
+  $('skipped').hidden = !now.skipped.length;
+  $('skipped').firstElementChild.textContent = `${now.skipped.length} left out`;
+  $('skipped').lastElementChild.replaceChildren(...now.skipped.map(([p, w]) => el('li', { textContent: `${p}: ${w}` })));
+  const count = { all: items.length, needs: 0, ready: 0, twin: 0, done: 0 };
+  items.forEach((i) => count[group(i)]++);
+  if (tab !== 'all' && !count[tab]) tab = 'all';
+  $('tabs').hidden = !some;
+  $('tabs').replaceChildren(...[['all', 'All'], ['needs', 'Need you'], ['ready', 'Ready'], ['twin', 'Maybe already there'], ['done', 'Shared']].filter(([t]) => t === 'all' || count[t])
+    .map(([t, name]) => el('button', { className: tab === t ? 'on' : '', textContent: `${name} ${count[t]}`, onclick: () => { tab = t; draw(); } })));
+  const seen = items.filter((i) => tab === 'all' || group(i) === tab);
+  many(seen);
+  // Rows are only made again when something in them changed, and never under someone's fingers.
+  const list = $('list'), want = seen.map((i) => {
+    const at = items.indexOf(i), sum = JSON.stringify([i, picked.get(i.id), items[at - 1]?.state]);
+    const had = rows.get(i.id);
+    if (had && (had.sum === sum || had.e.contains(document.activeElement) && document.activeElement.matches('input:not([type=checkbox])'))) return had.e;
+    const e = row(i); rows.set(i.id, { sum, e });
+    if (had?.e.contains(document.activeElement)) { const label = document.activeElement.ariaLabel; queueMicrotask(() => [...e.querySelectorAll('input,select')].find((x) => x.ariaLabel === label)?.focus()); }
+    return e;
+  });
+  if (want.length !== list.children.length || want.some((e, k) => list.children[k] !== e)) list.replaceChildren(...want);
+  const go = items.filter(chosen).length;
+  $('foot').hidden = !some;
+  $('send').hidden = !go; $('send').textContent = go === 1 ? 'Share 1 file' : `Share ${go} files`; $('send').disabled = now.busy;
+  $('stop').hidden = !now.left;
+  $('count').textContent = now.left ? `${now.left} on the way` : go ? 'Everyone will see these' : count.done && count.done === count.all ? 'All shared' : count.needs ? `${count.needs} need you` : 'Nothing chosen';
+}
+
+/** Details given to all that are shown at once. */
+function many(seen) {
+  const open = seen.filter((i) => ['new', 'failed'].includes(i.state)), box = $('many');
+  box.hidden = open.length < 2;
+  if (box.contains(document.activeElement)) return;
+  const ids = () => now.items.filter((i) => (tab === 'all' || group(i) === tab) && ['new', 'failed'].includes(i.state)).map((i) => i.id);
+  const all = (name, label, list, read = (v) => v) => el('select', { ariaLabel: label + ' for all shown', onchange: (e) => { const v = e.target.value; e.target.blur(); if (v !== '' && confirm(`Set this for all ${ids().length} shown here?`)) tell('/set', { ids: ids(), [name]: read(v) }); else draw(); } }, ...options([['', label], ...list], ''));
+  box.replaceChildren(el('span', { textContent: `Set for all ${open.length} shown` }), all('course', 'Course', courseOptions().slice(1)), all('sem', 'Semester', semOptions('').slice(1), Number), all('type', 'Type', typeOptions(null).slice(1)),
+    all('year', 'Year', Array.from({ length: 15 }, (_, k) => [config.year - k, config.year - k]), Number));
+}
+
+function show(state) { now = state; for (const id of [...rows.keys()]) if (!now.items.some((i) => i.id === id)) rows.delete(id); draw(); }
+$('send').onclick = () => tell('/send', { ids: now.items.filter(chosen).map((i) => i.id) });
+$('stop').onclick = () => tell('/stop');
+let lost = false;
+setInterval(async () => {
+  if (!now.who || sending) return;
+  try { const s = await (await fetch('/state')).json(); if (lost) { lost = false; $('error').textContent = ''; } if (s.who) show(s); else location.reload(); }
+  catch { lost = true; $('error').textContent = 'The black Stacq window was closed. Open "Bulk upload" again.'; }
+}, 1000);
+addEventListener('beforeunload', (e) => { if (now.left || now.items.some((i) => i.state === 'new')) e.preventDefault(); });
+</script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+name = "stacq-files"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[vars]
+PROJECT = "fill in"
+S3 = "fill in"
+REGION = "fill in"
+KEY_ID = "fill in"
+# The secret half is never written here: npx wrangler secret put B2_SECRET
+
+[[ratelimits]]
+name = "UPLOADS"
+namespace_id = "1001"
+simple = { limit = 10, period = 60 }

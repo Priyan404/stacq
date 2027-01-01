@@ -1,0 +1,22 @@
+# Built, or only of use on one computer
+.gradle/
+.kotlin/
+.idea/
+build/
+bin/
+bulk/
+node_modules/
+.wrangler/
+local.properties
+*.apk
+*-debug.log
+
+# Private: never share these
+*.jks
+*.keystore
+key.properties
+google-services.json
+.env*
+.dev.vars
+server/wrangler.toml
+server/wrangler.local.toml

@@ -1,0 +1,154 @@
+// Stands between the app and the private Backblaze bucket. Every request must
+// carry a Firebase sign-in from a verified college account.
+//   GET    /f/{uid}/{id}   any student
+//   PUT    /f/{uid}/{id}   only that uid, PDF, once
+//   DELETE /f/{uid}/{id}   only that uid, takes the picture too
+//   GET, PUT /t/{uid}/{id} the same, for the small picture of its first page
+const KINDS = {
+  f: { max: 25_000_000, end: 'pdf', type: 'application/pdf', starts: (b) => new TextDecoder().decode(b.slice(0, 5)) === '%PDF-', keep: 'private, no-store' },
+  t: { max: 400_000, end: 'jpg', type: 'image/jpeg', starts: (b) => new Uint8Array(b)[0] === 0xff && new Uint8Array(b)[1] === 0xd8, keep: 'private, max-age=31536000' },
+};
+const COLLEGE = /^[^@]+@ptuniv\.edu\.in$/i;
+const CERTS = 'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
+const text = new TextEncoder();
+const reply = (status, message) => new Response(message, { status });
+
+export default {
+  async fetch(request, env) {
+    if (new URL(request.url).pathname === '/health') return health(env);
+    const path = new URL(request.url).pathname.match(/^\/([ft])\/([A-Za-z0-9]{1,128})\/([A-Za-z0-9]{20})$/);
+    if (!path) return reply(404, 'Not found');
+    const [, name, uid, id] = path;
+    const kind = KINDS[name];
+
+    const user = await student(request.headers.get('Authorization'), env);
+    if (!user) return reply(401, 'Sign in with a college account');
+    const method = request.method;
+    if (method !== 'GET' && user !== uid) return reply(403, 'Not yours');
+
+    const url = `${env.S3}/${uid}/${id}.${kind.end}`;
+    if (method === 'GET') {
+      const file = await signed(env, 'GET', url);
+      if (file.status === 404) return reply(404, 'Not found');
+      if (!file.ok) return failed('get', file);
+      return new Response(file.body, {
+        headers: { 'Content-Type': kind.type, 'Content-Length': file.headers.get('Content-Length'), 'X-Content-Type-Options': 'nosniff', 'Cache-Control': kind.keep },
+      });
+    }
+    if (method === 'DELETE' && name === 'f') {
+      await signed(env, 'DELETE', `${env.S3}/${uid}/${id}.jpg`);
+      const gone = await signed(env, 'DELETE', url);
+      return gone.ok || gone.status === 404 ? reply(200, 'Deleted') : failed('delete', gone);
+    }
+    if (method === 'PUT') {
+      const size = Number(request.headers.get('Content-Length'));
+      if (!Number.isInteger(size) || size < 8) return reply(411, 'Size needed');
+      if (size > kind.max) return reply(413, 'Too large');
+      if (env.UPLOADS && !(await env.UPLOADS.limit({ key: `${user}:${name}` })).success) return reply(429, 'Slow down');
+      // A shared file never changes under the people reading it.
+      // Not HEAD: Cloudflare turns that into GET for PDFs, which breaks the signature.
+      const there = await signed(env, 'GET', url);
+      if (there.ok || there.status === 404) await there.body?.cancel();
+      if (there.ok) return reply(409, 'Already there');
+      if (there.status !== 404) return failed('look', there);
+      const body = await request.arrayBuffer();
+      if (body.byteLength !== size) return reply(400, 'Incomplete');
+      if (!kind.starts(body)) return reply(415, 'Wrong kind of file');
+      // Backblaze answers "busy" now and then and expects to be asked again.
+      let put;
+      for (let i = 0; i < 4; i++) {
+        if (i) await new Promise((r) => setTimeout(r, 300 * 2 ** i));
+        put = await signed(env, 'PUT', url, body, { 'Content-Type': kind.type });
+        if (put.status < 500) break;
+        if (i < 3) await put.body?.cancel();
+      }
+      return put.ok ? reply(201, 'Saved') : failed('put', put);
+    }
+    return reply(405, 'Not allowed');
+  },
+};
+
+/** Says whether storage answers, and Backblaze's own error name if not. Reveals no keys or files. */
+async function health(env) {
+  const r = await signed(env, 'GET', `${env.S3}/health/${crypto.randomUUID()}.pdf`);
+  const code = (await r.text()).match(/<Code>(\w+)<\/Code>/)?.[1] ?? 'none';
+  // What the key may do, as Backblaze itself tells it.
+  let key = {};
+  try {
+    const a = await fetch('https://api.backblazeb2.com/b2api/v3/b2_authorize_account', { headers: { Authorization: 'Basic ' + btoa(env.KEY_ID + ':' + env.B2_SECRET) } });
+    const s = (await a.json()).apiInfo?.storageApi;
+    if (s) key = { read: s.capabilities.includes('readFiles'), write: s.capabilities.includes('writeFiles'), delete: s.capabilities.includes('deleteFiles'), bucket: !s.bucketName || env.S3.endsWith('/' + s.bucketName), prefix: !!s.namePrefix, region: s.s3ApiUrl === new URL(env.S3).origin };
+    else key = { status: a.status };
+  } catch { key = { status: 0 }; }
+  return Response.json({ storage: r.status === 404 && code === 'NoSuchKey' ? 'ok' : 'failing', status: r.status, code, key });
+}
+
+async function failed(what, response) {
+  const said = await response.text();
+  console.error(what, response.status, said.slice(0, 300));
+  return reply(502, `${what} ${response.status} ${said.match(/<Code>(\w+)<\/Code>/)?.[1] ?? ''}`.trim());
+}
+
+// ---- Who is asking ----
+
+let certs = { keys: [], until: 0 };
+
+const bytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+
+/** The uid of a verified college account, or null. */
+export async function student(header, env, now = Date.now() / 1000) {
+  try {
+    const [head, body, sign] = header.match(/^Bearer ([\w-]+)\.([\w-]+)\.([\w-]*)$/).slice(1);
+    const h = JSON.parse(new TextDecoder().decode(bytes(head)));
+    const t = JSON.parse(new TextDecoder().decode(bytes(body)));
+    if (t.aud !== env.PROJECT || t.iss !== `https://securetoken.google.com/${env.PROJECT}`) return null;
+    if (!(t.exp > now) || !(t.iat <= now + 300) || typeof t.sub !== 'string' || !t.sub) return null;
+    if (t.email_verified !== true || !COLLEGE.test(t.email)) return null;
+    // Only for tests on this computer; the deployed worker never has LOCAL.
+    if (env.LOCAL === 'yes' && h.alg === 'none') return t.sub;
+    if (h.alg !== 'RS256') return null;
+    if (certs.until < now || !certs.keys.some((k) => k.kid === h.kid)) {
+      const r = await fetch(env.CERTS ?? CERTS);
+      const age = Number(r.headers.get('Cache-Control')?.match(/max-age=(\d+)/)?.[1] ?? 600);
+      certs = { keys: (await r.json()).keys, until: now + age };
+    }
+    const jwk = certs.keys.find((k) => k.kid === h.kid);
+    if (!jwk) return null;
+    const algo = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
+    const key = await crypto.subtle.importKey('jwk', { kty: jwk.kty, n: jwk.n, e: jwk.e }, algo, false, ['verify']);
+    return (await crypto.subtle.verify(algo, key, bytes(sign), text.encode(`${head}.${body}`))) ? t.sub : null;
+  } catch {
+    return null;
+  }
+}
+
+// ---- Amazon's request signing, which Backblaze also uses ----
+
+const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('');
+const sha = async (s) => hex(await crypto.subtle.digest('SHA-256', text.encode(s)));
+async function hmac(key, s) {
+  const k = await crypto.subtle.importKey('raw', typeof key === 'string' ? text.encode(key) : key, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return crypto.subtle.sign('HMAC', k, text.encode(s));
+}
+
+export async function signature(env, method, url, stamp) {
+  const { host, pathname } = new URL(url);
+  const day = stamp.slice(0, 8);
+  const names = 'host;x-amz-content-sha256;x-amz-date';
+  const request = `${method}\n${pathname}\n\nhost:${host}\nx-amz-content-sha256:UNSIGNED-PAYLOAD\nx-amz-date:${stamp}\n\n${names}\nUNSIGNED-PAYLOAD`;
+  const scope = `${day}/${env.REGION}/s3/aws4_request`;
+  let key = `AWS4${env.B2_SECRET}`;
+  for (const part of [day, env.REGION, 's3', 'aws4_request']) key = await hmac(key, part);
+  const sign = hex(await hmac(key, `AWS4-HMAC-SHA256\n${stamp}\n${scope}\n${await sha(request)}`));
+  return `AWS4-HMAC-SHA256 Credential=${env.KEY_ID}/${scope}, SignedHeaders=${names}, Signature=${sign}`;
+}
+
+async function signed(env, method, url, body, headers = {}) {
+  const stamp = new Date().toISOString().replace(/[-:]|\.\d{3}/g, '');
+  return fetch(url, {
+    method, body,
+    // Never an old answer from Cloudflare's cache.
+    cache: 'no-store',
+    headers: { ...headers, 'x-amz-date': stamp, 'x-amz-content-sha256': 'UNSIGNED-PAYLOAD', Authorization: await signature(env, method, url, stamp) },
+  });
+}

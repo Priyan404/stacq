@@ -1,0 +1,114 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    // The app checks this too, but this is the check that counts.
+    function student() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.lower().matches('[^@]+@ptuniv[.]edu[.]in');
+    }
+    function me() { return request.auth.uid; }
+    function words(s, least, most) { return s is string && s.size() >= least && s.size() <= most; }
+    function sem(n) { return n is int && n >= 1 && n <= 8; }
+
+    match /users/{uid} {
+      allow read, delete: if student() && me() == uid;
+      allow create, update: if student() && me() == uid
+        && request.resource.data.keys().hasOnly(['course', 'year', 'second', 'name'])
+        && request.resource.data.keys().hasAll(['course', 'year', 'second'])
+        && words(request.resource.data.course, 2, 60)
+        && request.resource.data.year is int && request.resource.data.year >= 1 && request.resource.data.year <= 4
+        && request.resource.data.second is bool
+        && words(request.resource.data.get('name', 'none'), 2, 40);
+
+      // A private copy of each bookmarked listing.
+      match /saved/{id} {
+        allow read, delete: if student() && me() == uid;
+        allow create, update: if student() && me() == uid && listing(request.resource.data) && request.resource.data.at is timestamp;
+      }
+    }
+
+    function listing(d) {
+      return d.keys().hasOnly(['note', 'subject', 'code', 'course', 'sem', 'type', 'year', 'size', 'uid', 'by', 'at'])
+        && d.keys().hasAll(['note', 'subject', 'code', 'course', 'sem', 'type', 'year', 'size', 'uid', 'by', 'at'])
+        && d.note is bool && words(d.subject, 1, 60) && words(d.code, 0, 12) && words(d.course, 2, 60) && sem(d.sem)
+        && words(d.type, 1, 30) && d.year is int && (d.note ? d.year == 0 : d.year >= 1990 && d.year <= 2100)
+        && d.size is int && d.size > 0 && d.size <= 25000000
+        && words(d.uid, 1, 128) && words(d.by, 1, 100);
+    }
+
+    function signature() { return request.auth.token.get('name', request.auth.token.email.split('@')[0]); }
+
+    match /papers/{id} {
+      allow read: if student();
+      // Shared under the student's own account name.
+      allow create: if student() && id.matches('[A-Za-z0-9]{20}') && listing(request.resource.data)
+        && request.resource.data.uid == me()
+        && request.resource.data.by == signature()
+        && request.resource.data.at == request.time;
+      // The owner may correct the details, but not swap the owner, the date or the file.
+      allow update: if student() && resource.data.uid == me() && listing(request.resource.data)
+        && request.resource.data.by == signature()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['note', 'subject', 'code', 'course', 'sem', 'type', 'year', 'by']);
+      allow delete: if student() && resource.data.uid == me();
+    }
+
+    // What a paper asks, read on the phone of the student who shared it.
+    match /questions/{id} {
+      allow get: if student();
+      allow create, update: if student()
+        && request.resource.data.keys().hasOnly(['uid', 'q', 'at']) && request.resource.data.keys().hasAll(['uid', 'q', 'at'])
+        && request.resource.data.uid == me() && words(request.resource.data.q, 2, 200000)
+        && request.resource.data.at == request.time
+        && get(/databases/$(db)/documents/papers/$(id)).data.uid == me();
+      allow delete: if student() && resource.data.uid == me();
+    }
+
+    // Whoever runs Stacq is entered here by hand, in the Firebase console.
+    function runs() { return student() && exists(/databases/$(db)/documents/admins/$(me())); }
+    match /admins/{uid} {
+      allow get: if student() && me() == uid;
+    }
+
+    // The subjects of each course, by its name.
+    match /subjects/{course} {
+      allow get: if student();
+      allow create, update: if runs() && request.resource.data.keys().hasOnly(['list', 'at'])
+        && words(request.resource.data.list, 2, 60000) && request.resource.data.at == request.time;
+    }
+
+    // Papers students are missing. One request each.
+    match /wants/{id} {
+      allow read: if student();
+      allow create, update: if student()
+        && request.resource.data.keys().hasOnly(['course', 'key', 'subject', 'sem', 'year', 'uid', 'at'])
+        && request.resource.data.uid == me() && request.resource.data.at == request.time
+        && words(request.resource.data.course, 2, 60) && words(request.resource.data.key, 1, 60) && words(request.resource.data.subject, 1, 60)
+        && sem(request.resource.data.sem) && request.resource.data.year is int && request.resource.data.year >= 1990 && request.resource.data.year <= 2100
+        && id == me() + '_' + string(request.resource.data.sem) + '_' + string(request.resource.data.year) + '_' + request.resource.data.key;
+      allow delete: if student() && resource.data.uid == me();
+    }
+
+    // How much each student used Stacq in a month. Only whoever runs it can add these up.
+    match /usage/{id} {
+      allow read: if runs() || student() && resource.data.uid == me();
+      allow create, update: if student() && id == request.resource.data.month + '_' + me()
+        && request.resource.data.keys().hasOnly(['uid', 'course', 'month', 'opens', 'subjects', 'at'])
+        && request.resource.data.uid == me() && request.resource.data.at == request.time
+        && request.resource.data.month is string && request.resource.data.month.matches('20[0-9]{4}')
+        && words(request.resource.data.course, 2, 60)
+        && request.resource.data.opens is int && request.resource.data.opens > 0 && request.resource.data.opens < 100000
+        && request.resource.data.subjects is map && request.resource.data.subjects.size() <= 60;
+      allow delete: if student() && resource.data.uid == me();
+    }
+
+    // Only the owner of the project reads these, in the Firebase console.
+    match /reports/{id} {
+      allow create, update: if student() && id == request.resource.data.paper + '_' + me()
+        && request.resource.data.keys().hasOnly(['paper', 'uid', 'reason', 'at'])
+        && request.resource.data.uid == me() && words(request.resource.data.reason, 1, 60)
+        && request.resource.data.at == request.time
+        && exists(/databases/$(db)/documents/papers/$(request.resource.data.paper));
+    }
+  }
+}

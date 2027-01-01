@@ -1,0 +1,382 @@
+package com.stacq.ptu.screens
+
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.pdf.PdfRenderer
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
+import com.stacq.ptu.ui.Toast
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.kyant.shapes.Capsule
+import com.stacq.ptu.data.Did
+import com.stacq.ptu.data.Files
+import com.stacq.ptu.data.Gone
+import com.stacq.ptu.data.Library
+import com.stacq.ptu.data.Paper
+import com.stacq.ptu.data.Problem
+import com.stacq.ptu.glass.GlassIconButton
+import com.stacq.ptu.glass.GlassPane
+import com.stacq.ptu.ui.Icon
+import com.stacq.ptu.ui.Icons
+import com.stacq.ptu.ui.Label
+import com.stacq.ptu.ui.Solid
+import com.stacq.ptu.ui.Theme
+import com.stacq.ptu.ui.press
+import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+/** Android's PDF reader, which allows one open page at a time. */
+private class Pages(file: File) {
+    private val pdf = PdfRenderer(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY))
+    private val one = Mutex()
+    private var closed = false
+
+    /** Height over width for each page. */
+    val shapes = List(pdf.pageCount) { i -> pdf.openPage(i).use { it.height.toFloat() / it.width } }
+
+    suspend fun draw(i: Int, width: Int): ImageBitmap? = withContext(Dispatchers.Default) {
+        one.withLock {
+            if (closed) return@withLock null
+            pdf.openPage(i).use { page ->
+                val b = Bitmap.createBitmap(width, (width * shapes[i]).toInt().coerceIn(1, 8000), Bitmap.Config.ARGB_8888)
+                b.eraseColor(android.graphics.Color.WHITE)
+                page.render(b, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                b.asImageBitmap()
+            }
+        }
+    }
+
+    suspend fun close() = one.withLock {
+        closed = true
+        pdf.close()
+    }
+}
+
+private val reasons = listOf("Wrong subject or details", "Unreadable", "Not a paper or notes", "Should not be shared")
+
+@Composable
+fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: suspend () -> Unit, page: Int = 0, top: Float = 0f,
+    art: ImageBitmap? = null, open: Boolean = true, grown: () -> Float = { 1f }, close: (String?) -> Unit,
+) {
+    val c = Theme.colors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val backdrop = rememberLayerBackdrop()
+    var progress by remember { mutableFloatStateOf(0f) }
+    var file by remember { mutableStateOf<File?>(null) }
+    var pages by remember { mutableStateOf<Pages?>(null) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var said by remember { mutableStateOf<String?>(null) }
+    var menu by remember { mutableStateOf(false) }
+    var again by remember { mutableIntStateOf(0) }
+    BackHandler(open) { if (menu) menu = false else close(null) }
+
+    // Nothing heavy happens while the page grows; the picture from the card stands in for it.
+    val still by remember { derivedStateOf { grown() == 1f } }
+    var shown by remember { mutableStateOf(false) }
+    if (still && pages != null) SideEffect { shown = true }
+
+    LaunchedEffect(again) {
+        problem = null
+        try {
+            val f = files.get(p) { progress = it }
+            pages = withContext(Dispatchers.IO) { Pages(f) }
+            file = f
+        } catch (e: Problem) {
+            problem = e.message
+            if (e is Gone) library.forget(p)
+        } catch (_: IOException) {
+            problem = "This file is damaged and cannot be opened."
+        } catch (_: SecurityException) {
+            problem = "This file is locked with a password."
+        }
+    }
+    DisposableEffect(Unit) { onDispose { pages?.let { kotlinx.coroutines.CoroutineScope(Dispatchers.Default).launch { it.close() } } } }
+    LaunchedEffect(said) {
+        if (said != null) {
+            delay(2400)
+            said = null
+        }
+    }
+
+    fun act(work: suspend () -> Unit) {
+        scope.launch {
+            try {
+                work()
+            } catch (e: Problem) {
+                said = e.message
+            }
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(c.bg)) {
+        Box(Modifier.fillMaxSize().layerBackdrop(backdrop).background(c.bg)) {
+            val doc = pages
+            if (doc != null && (shown || still)) Box(Modifier.fillMaxSize().graphicsLayer {
+                // It rides exactly where its picture does, so nobody sees one become the other.
+                val t = grown()
+                val s = if (art == null) 1f else (size.width - 24.dp.toPx() * t) / (size.width - 24.dp.toPx())
+                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+                scaleX = s
+                scaleY = s
+                if (art != null) {
+                    translationX = 12.dp.toPx() * (t - s)
+                    translationY = 110.dp.toPx() * (t - s)
+                }
+            }) { Sheets(doc, page, top, art) }
+            if (art != null) Ghost(art, grown) { if (!shown) 1f else ((1 - grown()) * 4).coerceIn(0f, 1f) }
+            if (doc == null && still) Column(Modifier.align(Alignment.Center).padding(36.dp).clip(com.kyant.shapes.RoundedRectangle(30.dp)).background(c.card).padding(20.dp), Arrangement.spacedBy(18.dp), Alignment.CenterHorizontally) {
+                if (problem == null) {
+                    val ink = c.ink
+                    val track = c.sunken
+                    Spacer(Modifier.size(54.dp).semantics { contentDescription = "Opening" }.graphicsLayer { rotationZ = -90f }.ring(track, ink) { progress })
+                } else {
+                    Label(problem!!, Theme.type.strong, align = TextAlign.Center)
+                    Solid("Try again") { again++ }
+                }
+            }
+        }
+
+        AnimatedVisibility(still && open, Modifier.fillMaxSize(), enter = fadeIn(tween(260)), exit = fadeOut(tween(110))) { Box(Modifier.fillMaxSize()) {
+        Row(Modifier.statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+            GlassIconButton(Icons.close, "Close", { close(null) }, backdrop)
+            GlassPane(backdrop, Modifier.weight(1f), 24.dp) {
+                Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 18.dp, vertical = 5.dp), Arrangement.Center) {
+                    Label(p.subject, Theme.type.strong.copy(lineHeight = Theme.type.small.lineHeight), maxLines = 1)
+                    Label("${p.detail}, by ${p.by}", Theme.type.small.copy(lineHeight = Theme.type.tiny.lineHeight * 1.2f), c.ink.copy(alpha = 0.68f), maxLines = 1)
+                }
+            }
+        }
+
+        Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(14.dp), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
+            Toast(said, backdrop)
+            GlassPane(backdrop, Modifier.width(284.dp), 32.dp) {
+                Column {
+                    AnimatedVisibility(menu, enter = expandVertically(spring(0.85f, 380f)) + fadeIn(), exit = androidx.compose.animation.shrinkVertically() + fadeOut()) {
+                        Column(Modifier.padding(start = 8.dp, end = 8.dp, top = 10.dp)) {
+                            Label(if (mine) "Delete this for everyone?" else "What is wrong with it?", Theme.type.small, c.ink.copy(alpha = 0.7f), Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
+                            for (r in if (mine) listOf("Delete it") else reasons) Box(
+                                Modifier.fillMaxWidth().press {
+                                    menu = false
+                                    act {
+                                        if (mine) {
+                                            remove()
+                                            close("Deleted for everyone")
+                                        } else {
+                                            library.report(p, r)
+                                            said = "Reported. Thank you."
+                                        }
+                                    }
+                                }.heightIn(min = 46.dp).padding(horizontal = 14.dp),
+                                Alignment.CenterStart,
+                            ) { Label(r, Theme.type.strong, if (mine) c.red else c.ink) }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 8.dp), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
+                        val saved = library.isSaved(p)
+                        Tool(if (saved) Icons.savedOn else Icons.saved, if (saved) "Remove from saved" else "Save") { library.toggleSaved(p) }
+                        val name = "${p.subject} ${p.detail}.pdf".replace(Regex("[\\\\/:*?\"<>|]"), " ")
+                        if (Build.VERSION.SDK_INT >= 29) Tool(Icons.save, "Download") {
+                            file?.let { f -> act { files.export(f, name); library.tell(Did.Downloaded, p); said = Did.Downloaded.words } }
+                        }
+                        Tool(Icons.send, "Send to another app") {
+                            file?.let { f ->
+                                val copy = File(File(context.cacheDir, "send").apply { mkdirs() }, name)
+                                f.copyTo(copy, overwrite = true)
+                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", copy)
+                                try {
+                                    context.startActivity(
+                                        Intent.createChooser(
+                                            Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null,
+                                        )
+                                    )
+                                } catch (_: ActivityNotFoundException) {
+                                    said = "No app can take this file."
+                                }
+                            }
+                        }
+                        Tool(if (mine) Icons.bin else Icons.flag, if (mine) "Delete" else "Report") { menu = !menu }
+                    }
+                }
+            }
+        }
+        } }
+    }
+}
+
+private fun Modifier.ring(track: Color, ink: Color, at: () -> Float) = drawBehind {
+    val s = Stroke(4.dp.toPx(), cap = StrokeCap.Round)
+    drawArc(track, 0f, 360f, false, style = s)
+    drawArc(ink, 0f, 360f * at().coerceAtLeast(0.04f), false, style = s)
+}
+
+@Composable
+private fun Tool(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) =
+    Box(Modifier.size(52.dp).press(onClick).clip(Capsule()).semantics { contentDescription = label }, Alignment.Center) { Icon(icon, Theme.colors.ink, 24.dp) }
+
+/** The picture of the first page, on its way from the card to where the real page will be. */
+@Composable
+private fun Ghost(art: ImageBitmap, grown: () -> Float, seen: () -> Float) = Box(Modifier.fillMaxWidth().aspectRatio(1f / 1.414f).graphicsLayer {
+    val t = grown()
+    alpha = seen()
+    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+    scaleX = 1 - 24.dp.toPx() / size.width * t
+    scaleY = scaleX
+    translationX = 12.dp.toPx() * t
+    translationY = 110.dp.toPx() * t
+    shape = com.kyant.shapes.RoundedRectangle(10.dp)
+    clip = true
+}.background(Color.White)) { Image(art, null, Modifier.fillMaxWidth(), Alignment.TopCenter, ContentScale.FillWidth) }
+
+/** The pages, one under another. Two fingers zoom; when zoomed, one finger moves around. It opens at [top] of page [from], and shows the place for a moment. */
+@Composable
+private fun Sheets(doc: Pages, from: Int, top: Float, art: ImageBitmap?) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var shift by remember { mutableStateOf(Offset.Zero) }
+    BoxWithConstraints(
+        Modifier.fillMaxSize().clipToBounds().pointerInput(Unit) {
+            // Seen before the list, so zooming never turns into scrolling.
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                do {
+                    val e = awaitPointerEvent(PointerEventPass.Initial)
+                    val two = e.changes.count { it.pressed } > 1
+                    if (two || scale > 1.01f) {
+                        val before = scale
+                        val after = if (two) (before * e.calculateZoom()).coerceIn(1f, 5f) else before
+                        val centre = if (two) e.calculateCentroid(useCurrent = false) - Offset(size.width / 2f, size.height / 2f) else Offset.Zero
+                        val pan = e.calculatePan()
+                        val limX = size.width * (after - 1) / 2
+                        val limY = size.height * (after - 1) / 2
+                        val wanted = (shift - centre) * (after / before) + centre + pan
+                        val kept = Offset(wanted.x.coerceIn(-limX, limX), wanted.y.coerceIn(-limY, limY))
+                        // At the top or bottom edge, let one finger scroll on to the next page.
+                        val edge = !two && kept.y == shift.y && kotlin.math.abs(pan.y) > kotlin.math.abs(pan.x)
+                        shift = kept
+                        scale = after
+                        if (!edge) e.changes.forEach { if (it.positionChanged()) it.consume() }
+                    }
+                } while (e.changes.any { it.pressed })
+            }
+        }
+    ) {
+        // Drawn sharper than the screen so zooming in stays readable.
+        val width = (constraints.maxWidth * 1.8f).toInt().coerceAtMost(2200)
+        val density = LocalDensity.current
+        val list = rememberSaveable(saver = LazyListState.Saver) {
+            val start = from.coerceIn(0, (doc.shapes.size - 1).coerceAtLeast(0))
+            val tall = with(density) { (constraints.maxWidth - 24.dp.toPx()) * (doc.shapes.getOrNull(start) ?: 1f) }
+            LazyListState(start, with(density) { (tall * top - 16.dp.toPx()).toInt().coerceAtLeast(0) })
+        }
+        val here = remember { Animatable(if (top > 0f) 1f else 0f) }
+        LaunchedEffect(Unit) {
+            delay(1500)
+            here.animateTo(0f, tween(900))
+        }
+        LazyColumn(
+            Modifier.fillMaxSize().graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                translationX = shift.x
+                translationY = shift.y
+            }, list,
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 110.dp, bottom = 130.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(doc.shapes.size) { i ->
+                val page by produceState<ImageBitmap?>(null, i) { value = doc.draw(i, width) }
+                Box(Modifier.fillMaxWidth().aspectRatio(1f / doc.shapes[i]).clip(com.kyant.shapes.RoundedRectangle(10.dp)).background(Color.White).semantics { contentDescription = "Page ${i + 1} of ${doc.shapes.size}" }) {
+                    val clear by animateFloatAsState(if (page != null) 1f else 0f, tween(200), label = "page")
+                    if (i == 0 && art != null && clear < 1f) Image(art, null, Modifier.fillMaxWidth(), Alignment.TopCenter, ContentScale.FillWidth)
+                    page?.let { Image(it, null, Modifier.fillMaxSize().graphicsLayer { alpha = clear }, contentScale = ContentScale.Fit) }
+                    if (i == from) Box(Modifier.fillMaxSize().drawBehind {
+                        if (here.value > 0f) drawRoundRect(Color.Black, Offset(4.dp.toPx(), size.height * top - 5.dp.toPx()), Size(size.width - 8.dp.toPx(), 30.dp.toPx()), CornerRadius(8.dp.toPx()), alpha = 0.13f * here.value)
+                    })
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,250 @@
+package com.stacq.ptu.screens
+
+import android.content.Context
+import android.provider.Settings
+import android.view.accessibility.AccessibilityManager
+import androidx.annotation.DrawableRes
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.Dp
+import com.kyant.shapes.Capsule
+import com.kyant.shapes.RoundedRectangle
+import com.stacq.ptu.R
+import com.stacq.ptu.StacqState
+import com.stacq.ptu.data.Library
+import com.stacq.ptu.data.Paper
+import com.stacq.ptu.data.ago
+import com.stacq.ptu.data.terms
+import com.stacq.ptu.ui.FirstPage
+import com.stacq.ptu.ui.Glide
+import com.stacq.ptu.ui.Label
+import com.stacq.ptu.ui.Theme
+import com.stacq.ptu.ui.press
+import com.stacq.ptu.ui.short
+import java.util.Calendar
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+internal fun greeting(hour: Int) = when (hour) {
+    in 5..11 -> "Good morning"
+    in 12..16 -> "Good afternoon"
+    else -> "Good evening"
+}
+
+private val INK = Color(0xFF0C0C0F)
+private val GOLD = Color(0xFFFFB20A)
+
+/** How a banner is painted. The only places in the app with colour. */
+private enum class Coat(@DrawableRes val art: Int, val ground: Color, val ink: Color, val pill: Color, val onPill: Color) {
+    Paper(R.drawable.ad_paper, Color(0xFF1546E6), Color.White, Color.White, INK),
+    Notes(R.drawable.ad_notes, Color(0xFF0A7048), Color.White, Color.White, INK),
+    Welcome(R.drawable.ad_welcome, Color(0xFFE0380E), Color.White, Color.White, INK),
+    Missing(R.drawable.ad_progress, Color(0xFF131316), Color.White, GOLD, INK),
+    Find(R.drawable.ad_find, Color(0xFFD4D4DB), INK, INK, Color.White),
+    Share(R.drawable.ad_share, Color(0xFF64101B), Color.White, GOLD, INK),
+}
+
+private class Ad(val key: String, val coat: Coat, val over: String, val head: String, val act: String, val paper: Paper? = null, val go: () -> Unit)
+
+/** How long something shared counts as new here, and how many get a banner at once. */
+private const val NEW = 14L * 86_400_000
+private const val MOST = 3
+private const val STAY = 5200L
+
+/**
+ * Banners that take turns at the top of home. Whatever was shared lately for this student
+ * gets one by itself and comes first; the others lead to what the app can do.
+ */
+@Composable
+fun Banners(
+    state: StacqState, library: Library, sem: Int, awake: Boolean, modifier: Modifier,
+    open: (Paper) -> Unit, papers: () -> Unit, department: () -> Unit, find: () -> Unit, share: () -> Unit,
+) {
+    val all = library.papers(sem)
+    val own = library.papers(state.sem)
+    val hour by produceState(Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
+        while (true) {
+            delay(30_000)
+            value = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        }
+    }
+    val listed = state.office?.lists?.get(state.course).orEmpty()
+    val missing by produceState<Int?>(null, state.course, sem, all, listed) {
+        value = all?.let { l -> withContext(Dispatchers.Default) { terms(state.course, l, listed).find { it.sem == sem }?.takeIf { it.all > 0 }?.let { it.all - it.have } } }
+    }
+    val fresh = remember(all, own) {
+        val since = System.currentTimeMillis() - NEW
+        (own.orEmpty() + all.orEmpty()).distinctBy { it.id }.filter { it.at > since }.sortedByDescending { it.at }.take(MOST)
+    }
+    val next = buildList {
+        for (p in fresh) add(Ad(p.id, if (p.note) Coat.Notes else Coat.Paper, if (p.note) "New ${p.type.lowercase()}, ${ago(p.at)}" else "New, ${short(p.type)} ${p.year}", p.subject, if (p.note) "Read it" else "Open paper", p) { open(p) })
+        add(Ad("welcome", Coat.Welcome, "${greeting(hour)}, ${state.name.trim().substringBefore(' ')}", "Let’s learn together.", "Browse papers", go = papers))
+        missing?.let { n ->
+            add(Ad("missing", Coat.Missing, "Semester $sem", if (n == 0) "Every paper is here." else if (n == 1) "One paper still missing." else "$n papers still missing.", if (n == 0) "Have a look" else "See which", go = department))
+        }
+        add(Ad("find", Coat.Find, "Find in papers", "Search inside every paper.", "Try it", go = find))
+        add(Ad("share", Coat.Share, "Help your juniors", "Got last year’s paper?", "Share it", go = share))
+    }
+
+    var ads by remember { mutableStateOf(next) }
+    // So many pages that nobody reaches an end.
+    val start = { n: Int -> n * 2000 }
+    val pager = rememberPagerState(start(next.size)) { Int.MAX_VALUE / 4 }
+    val keys = next.map { it.key }
+    LaunchedEffect(keys) {
+        val before = ads.map { it.key }
+        if (before == keys) return@LaunchedEffect
+        // The one on show stays where it is while the others are put in order around it.
+        val at = keys.indexOf(before[pager.currentPage % before.size]).coerceAtLeast(0)
+        ads = next
+        pager.requestScrollToPage(start(keys.size) + at)
+        // Something new has just arrived: show it.
+        if (keys.first() !in before) {
+            delay(500)
+            pager.animateScrollToPage(start(keys.size), animationSpec = tween(760, easing = Glide))
+        }
+    }
+    // The words may change while the banners stay the same ones.
+    val live = if (ads.map { it.key } == keys) next else ads
+
+    val context = LocalContext.current
+    val still = remember {
+        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f ||
+            (context.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager).isTouchExplorationEnabled
+    }
+    val held by pager.interactionSource.collectIsDraggedAsState()
+    val life = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(awake, held, keys) {
+        if (awake && !held && !still) life.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                delay(STAY)
+                if (!pager.isScrollInProgress) pager.animateScrollToPage(pager.currentPage + 1, animationSpec = tween(820, easing = Glide))
+            }
+        }
+    }
+
+    val d = LocalDensity.current
+    val grown = d.fontScale.coerceIn(1f, 1.1f)
+    Column(modifier) {
+        // The words share the banner with a picture, so the very largest letters are held back a little.
+        CompositionLocalProvider(LocalDensity provides Density(d.density, grown)) {
+            HorizontalPager(pager, Modifier.fillMaxWidth().height((198 * grown).dp), contentPadding = PaddingValues(horizontal = 16.dp), pageSpacing = 10.dp, beyondViewportPageCount = 1) { page ->
+                Banner(live[page % live.size]) { pager.getOffsetDistanceInPages(page) }
+            }
+        }
+        Dots(live.size, pager.targetPage % live.size)
+    }
+}
+
+@Composable
+private fun Banner(ad: Ad, away: () -> Float) {
+    val coat = ad.coat
+    Box(Modifier.fillMaxSize().press(ad.go).semantics(mergeDescendants = true) { role = Role.Button }.clip(RoundedRectangle(32.dp)).background(coat.ground)) {
+        Image(painterResource(coat.art), null, Modifier.fillMaxSize(), Alignment.CenterEnd, ContentScale.Crop)
+        ad.paper?.let { p -> if (p.note) Notebook(p, away) else Clipped(p, away) }
+        Column(Modifier.fillMaxHeight().fillMaxWidth(if (ad.paper?.note == true) 0.52f else if (coat == Coat.Find && LocalConfiguration.current.screenWidthDp < 390) 0.46f else if (ad.paper != null) 0.55f else 0.60f).padding(start = 22.dp, top = 20.dp, bottom = 18.dp).graphicsLayer { translationX = away() * 26.dp.toPx() }) {
+            Label(ad.over, Theme.type.strong.copy(fontSize = 14.sp, lineHeight = 18.sp), coat.ink, maxLines = 2)
+            Box(Modifier.weight(1f).padding(top = 5.dp, bottom = 8.dp)) {
+                BasicText(
+                    ad.head, style = Theme.type.hero.copy(color = coat.ink, fontSize = 28.sp, lineHeight = 1.06.em(), letterSpacing = (-0.9).sp), maxLines = 3, overflow = TextOverflow.Ellipsis,
+                    autoSize = TextAutoSize.StepBased(17.sp, 28.sp, 1.sp),
+                )
+            }
+            Box(Modifier.clip(Capsule()).background(coat.pill).heightIn(min = 38.dp).padding(horizontal = 16.dp), Alignment.Center) {
+                Label(ad.act, Theme.type.strong.copy(fontSize = 15.sp, lineHeight = 19.sp), coat.onPill, maxLines = 1)
+            }
+        }
+    }
+}
+
+/** A question paper: its page hangs from a clip and reaches past the lower edge. */
+@Composable
+private fun BoxScope.Clipped(p: Paper, away: () -> Float) = Box(
+    Modifier.align(Alignment.TopEnd).padding(end = 26.dp, top = 38.dp).wrapContentHeight(Alignment.Top, true).graphicsLayer {
+        translationX = away() * 46.dp.toPx()
+        rotationZ = 7f
+    }.fillMaxWidth(0.37f).aspectRatio(0.56f),
+) {
+    Sheet(p, Modifier.fillMaxSize(), RoundedRectangle(9.dp))
+    Image(painterResource(R.drawable.ad_clip), null, Modifier.align(Alignment.TopCenter).offset(y = (-31).dp).width(96.dp).aspectRatio(1.5f))
+}
+
+/** Study material: its page is the front of a spiral notebook that leans the other way. */
+@Composable
+private fun BoxScope.Notebook(p: Paper, away: () -> Float) = Box(
+    Modifier.align(Alignment.TopEnd).padding(end = 16.dp, top = 24.dp).wrapContentHeight(Alignment.Top, true).graphicsLayer {
+        translationX = away() * 46.dp.toPx()
+        rotationZ = -7f
+    }.fillMaxWidth(0.37f).aspectRatio(0.56f),
+) {
+    val edge = RoundedCornerShape(3.dp, 12.dp, 12.dp, 3.dp)
+    // The sheets under the first, and the cover at the back.
+    Sheet(null, Modifier.fillMaxSize().offset(7.dp, 5.dp), edge, Color(0xFFFFB20A))
+    Box(Modifier.fillMaxSize().offset(3.5.dp, 2.5.dp).clip(edge).background(Color(0xFFD9DEDB)))
+    // The page leaves room for the holes.
+    Sheet(p, Modifier.fillMaxSize(), edge, lift = 2.dp, margin = 13.dp)
+    // One ring to every 27.5 dp, as they are drawn in the picture.
+    Image(painterResource(R.drawable.ad_rings), null, Modifier.align(Alignment.TopStart).offset(x = (-17).dp, y = 2.dp).wrapContentHeight(Alignment.Top, true).size(34.dp, 220.dp))
+}
+
+@Composable
+private fun Sheet(p: Paper?, modifier: Modifier, shape: Shape, color: Color = Color.White, lift: Dp = 20.dp, margin: Dp = 0.dp) =
+    Box(modifier.graphicsLayer {
+        shadowElevation = lift.toPx()
+        this.shape = shape
+        clip = true
+    }.background(color)) { if (p != null) FirstPage(p, Modifier.fillMaxSize().padding(start = margin), 0.dp) }
+
+private fun Double.em() = androidx.compose.ui.unit.TextUnit(toFloat(), androidx.compose.ui.unit.TextUnitType.Em)
+
+@Composable
+private fun Dots(count: Int, at: Int) = Row(Modifier.fillMaxWidth().padding(top = 12.dp).clearAndSetSemantics {}, Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+    val ink = Theme.colors.ink
+    repeat(count) { i ->
+        val on by animateFloatAsState(if (i == at) 1f else 0f, tween(420, easing = Glide), label = "dot")
+        // Read only while setting out and drawing, so the page is not composed again for each step.
+        Box(
+            Modifier.layout { m, _ ->
+                val p = m.measure(Constraints.fixed(lerp(7.dp.toPx(), 22.dp.toPx(), on).roundToInt(), 7.dp.roundToPx()))
+                layout(p.width, p.height) { p.place(0, 0) }
+            }.graphicsLayer { alpha = lerp(0.2f, 1f, on) }.clip(Capsule()).background(ink),
+        )
+    }
+}
