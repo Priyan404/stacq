@@ -119,7 +119,7 @@ fun SemesterMenu(state: StacqState, now: Int, backdrop: Backdrop, pick: (Int) ->
 
 /** Every page that is not in the tab bar. */
 @Composable
-fun More(news: Int, backdrop: Backdrop, alerts: () -> Unit, tool: (Tool) -> Unit, uploads: () -> Unit, settings: () -> Unit) =
+fun More(news: Int, backdrop: Backdrop, alerts: () -> Unit, tool: (Tool) -> Unit, uploads: () -> Unit, help: () -> Unit, settings: () -> Unit) =
     GlassPane(backdrop, Modifier.width(272.dp), 30.dp) {
         Column(Modifier.padding(7.dp)) {
             Way(Icons.bell, "Notifications", alerts, news)
@@ -128,6 +128,7 @@ fun More(news: Int, backdrop: Backdrop, alerts: () -> Unit, tool: (Tool) -> Unit
             Divider()
             Way(Icons.send, "Your uploads", uploads)
             Way(Icons.gear, "Settings", settings)
+            Way(Icons.warn, "Report a problem", help)
         }
     }
 

@@ -55,6 +55,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import com.stacq.ptu.Last
+import androidx.compose.foundation.clickable
+import com.stacq.ptu.glass.GlassBar
+import com.stacq.ptu.glass.overPaper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -138,7 +141,6 @@ private class Pages(file: File) {
     }
 }
 
-private val reasons = listOf("Wrong subject or details", "Unreadable", "Not a paper or notes", "Should not be shared")
 
 @Composable
 fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: suspend () -> Unit, page: Int = 0, top: Float = 0f, mark: Boolean = true, stopped: (Last) -> Unit = {},
@@ -154,8 +156,9 @@ fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: susp
     var problem by remember { mutableStateOf<String?>(null) }
     var said by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
+    var flagging by remember { mutableStateOf(false) }
     var again by remember { mutableIntStateOf(0) }
-    BackHandler(open) { if (menu) menu = false else close(null) }
+    BackHandler(open) { if (flagging) flagging = false else if (menu) menu = false else close(null) }
 
     // Nothing heavy happens while the page grows; the picture from the card stands in for it.
     val still by remember { derivedStateOf { grown() == 1f } }
@@ -225,37 +228,35 @@ fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: susp
 
         AnimatedVisibility(still && open, Modifier.fillMaxSize(), enter = fadeIn(tween(260)), exit = fadeOut(tween(110))) { Box(Modifier.fillMaxSize()) {
         Row(Modifier.statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-            GlassIconButton(Icons.close, "Close", { close(null) }, backdrop)
-            GlassPane(backdrop, Modifier.weight(1f), 24.dp) {
-                Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 18.dp, vertical = 5.dp), Arrangement.Center) {
+            GlassIconButton(Icons.close, "Close", { close(null) }, backdrop, boost = overPaper())
+            GlassBar(backdrop, Modifier.weight(1f), overPaper()) {
+                Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 20.dp, vertical = 5.dp), Arrangement.Center) {
                     Label(p.subject, Theme.type.strong.copy(lineHeight = Theme.type.small.lineHeight), maxLines = 1)
-                    Label("${p.detail}, by ${p.by}", Theme.type.small.copy(lineHeight = Theme.type.tiny.lineHeight * 1.2f), c.ink.copy(alpha = 0.68f), maxLines = 1)
+                    Label("${p.detail}, by ${p.by}", Theme.type.small.copy(lineHeight = Theme.type.tiny.lineHeight * 1.2f), c.ink.copy(alpha = 0.78f), maxLines = 1)
                 }
             }
+            GlassIconButton(Icons.warn, "Report", { menu = false; flagging = true }, backdrop, tint = c.red, boost = overPaper())
         }
 
         Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(14.dp), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
             Toast(said, backdrop)
-            GlassPane(backdrop, Modifier.width(284.dp), 32.dp) {
+            // As clear as the top. Its glass thickens only under words.
+            val thick = animateFloatAsState(if (menu) 0.45f else 0f, tween(240), label = "thick")
+            GlassBar(backdrop, Modifier.width(if (mine) 284.dp else 224.dp), overPaper(), 32.dp, { thick.value }) {
                 Column {
                     AnimatedVisibility(menu, enter = expandVertically(spring(0.85f, 380f)) + fadeIn(), exit = androidx.compose.animation.shrinkVertically() + fadeOut()) {
                         Column(Modifier.padding(start = 8.dp, end = 8.dp, top = 10.dp)) {
-                            Label(if (mine) "Delete this for everyone?" else "What is wrong with it?", Theme.type.small, c.ink.copy(alpha = 0.7f), Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
-                            for (r in if (mine) listOf("Delete it") else reasons) Box(
+                            Label("Delete this for everyone?", Theme.type.small, c.ink.copy(alpha = 0.7f), Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
+                            Box(
                                 Modifier.fillMaxWidth().press {
                                     menu = false
                                     act {
-                                        if (mine) {
-                                            remove()
-                                            close("Deleted for everyone")
-                                        } else {
-                                            library.report(p, r)
-                                            said = "Reported. Thank you."
-                                        }
+                                        remove()
+                                        close("Deleted for everyone")
                                     }
                                 }.heightIn(min = 46.dp).padding(horizontal = 14.dp),
                                 Alignment.CenterStart,
-                            ) { Label(r, Theme.type.strong, if (mine) c.red else c.ink) }
+                            ) { Label("Delete it", Theme.type.strong, c.red) }
                         }
                     }
                     Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 8.dp), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
@@ -281,8 +282,18 @@ fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: susp
                                 }
                             }
                         }
-                        Tool(if (mine) Icons.bin else Icons.flag, if (mine) "Delete" else "Report") { menu = !menu }
+                        if (mine) Tool(Icons.bin, "Delete") { menu = !menu }
                     }
+                }
+            }
+        }
+        if (flagging) Box(Modifier.fillMaxSize().clickable(null, null, onClickLabel = "Close") { flagging = false })
+        Popup(flagging, androidx.compose.ui.graphics.TransformOrigin(0.93f, 0f), Modifier.align(Alignment.TopEnd), backdrop) { behind ->
+            Reasons(behind) { reason ->
+                flagging = false
+                act {
+                    library.report(p, reason)
+                    said = "Reported. Thank you."
                 }
             }
         }

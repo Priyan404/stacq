@@ -89,6 +89,10 @@ private fun glassBody(boost: Float = 0f): Color {
     return base.copy(alpha = (lerp(0.06f, 0.7f, LocalFrost.current) + boost + if (Theme.dark) 0.34f else 0f).coerceAtMost(0.95f))
 }
 
+/** More body for dark glass over white paper, or its words would fade into it. */
+@Composable
+fun overPaper(): Float = if (Theme.dark) 0.36f else 0f
+
 @Composable
 fun GlassButton(
     onClick: () -> Unit,
@@ -97,13 +101,14 @@ fun GlassButton(
     height: Dp = 48.dp,
     padding: Dp = 16.dp,
     enabled: Boolean = true,
+    boost: Float = 0f,
     content: @Composable RowScope.() -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val touch = remember(scope) { InteractiveHighlight(scope) }
     val frost = LocalFrost.current
-    val body = glassBody()
+    val body = glassBody(boost)
 
     Row(
         modifier
@@ -160,14 +165,37 @@ fun GlassIconButton(
     backdrop: Backdrop,
     modifier: Modifier = Modifier,
     size: Dp = 48.dp,
+    tint: Color = Theme.colors.ink,
+    boost: Float = 0f,
 ) = GlassButton(
     onClick, backdrop,
     modifier.semantics(mergeDescendants = true) { contentDescription = label },
-    height = size, padding = 0.dp,
+    height = size, padding = 0.dp, boost = boost,
 ) {
     Box(Modifier.size(size), Alignment.Center) {
-        Icon(icon, Theme.colors.ink, size * 0.46f)
+        Icon(icon, tint, size * 0.46f)
     }
+}
+
+/** The same clear glass as the round buttons, for something wider. [more] body can come and go with what is on it. */
+@Composable
+fun GlassBar(backdrop: Backdrop, modifier: Modifier = Modifier, boost: Float = 0f, radius: Dp = 24.dp, more: () -> Float = { 0f }, content: @Composable BoxScope.() -> Unit) {
+    val frost = LocalFrost.current
+    val body = glassBody(boost)
+    Box(
+        modifier.drawBackdrop(
+            backdrop = backdrop,
+            shape = { RoundedRectangle(radius) },
+            effects = {
+                vibrancy()
+                blur(lerp(1.5f, 14f, frost).dp.toPx())
+                lens(16.dp.toPx(), 34.dp.toPx(), chromaticAberration = true)
+            },
+            onDrawSurface = { drawRect(body.copy(alpha = (body.alpha + more()).coerceAtMost(0.95f))) },
+        ),
+        contentAlignment = Alignment.CenterStart,
+        content = content,
+    )
 }
 
 /**

@@ -1,7 +1,9 @@
 package com.stacq.ptu.data
 
 import android.content.SharedPreferences
+import android.os.Build
 import android.util.Log
+import com.stacq.ptu.BuildConfig
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.core.content.edit
 import com.stacq.ptu.data.Web.number
@@ -128,8 +130,16 @@ class Office(private val uid: String, private val course: String, private val pr
         }
     }
 
+    /** What a student thinks of Stacq, for whoever runs it. [stars] is 0 when none were asked for. */
+    suspend fun tell(kind: String, stars: Int, words: String) = web {
+        val phone = "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}".take(80)
+        Web.put("feedback/${uid}_${System.currentTimeMillis()}", JSONObject().put("uid", text(uid)).put("kind", text(kind)).put("stars", number(stars)).put("text", text(words.take(1000)))
+            .put("app", text(BuildConfig.VERSION_NAME)).put("phone", text(phone)))
+    }
+
     /** Takes back everything kept here about this student. */
     suspend fun forget() = web {
+        Web.find("feedback", "uid", text(uid)).forEach { Web.erase("feedback/${it.first}") }
         Web.find("wants", "uid", text(uid)).forEach { Web.erase("wants/${it.first}") }
         Web.find("usage", "uid", text(uid)).forEach { Web.erase("usage/${it.first}") }
     }

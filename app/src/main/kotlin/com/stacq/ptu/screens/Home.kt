@@ -20,6 +20,9 @@ import com.stacq.ptu.data.terms
 import androidx.compose.runtime.produceState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import com.stacq.ptu.data.Subject
 import com.stacq.ptu.data.Eyes
 import com.stacq.ptu.data.everySubject
 import com.stacq.ptu.data.orderly
@@ -151,12 +154,15 @@ private val tabs = listOf(
     GlassTab("Saved", Icons.saved, Icons.savedOn),
 )
 
-private enum class Over { None, Search, More, Alerts, Profile, Semester, Filter }
+private enum class Over { None, Search, More, Alerts, Profile, Semester, Filter, Rate }
 
 /** Whole-screen pages that open above home. */
 sealed interface Page {
     data object Settings : Page
     data object Uploads : Page
+    data object Help : Page
+    /** What one subject asks. */
+    data class Asks(val key: String, val name: String) : Page
     data class At(val tool: Tool) : Page
     /** Opened at a place in it, from 0 to 1 down that page, which [mark] shows. */
     data class Read(val paper: Paper, val sheet: Int = 0, val top: Float = 0f, val mark: Boolean = true) : Page
@@ -289,6 +295,14 @@ private fun Inside(state: StacqState) {
         shares++
         sharing = true
     }
+    // Now and then, while Home rests and nothing else is going on, the student is asked how it is.
+    val resting by remember { derivedStateOf { tab == 0 && over == Over.None && pages.isEmpty() && !sharing && state.uploads.isEmpty() && !feed.isScrollInProgress } }
+    LaunchedEffect(resting) {
+        if (!resting || !state.timeToAsk()) return@LaunchedEffect
+        delay(3000)
+        state.asked()
+        over = Over.Rate
+    }
     // Older papers of this student that nobody has read yet are read now, one after another.
     LaunchedEffect(library, pool == null) { pool?.let { all -> state.bank?.load(all.filter { it.uid == state.auth.user?.uid }) } }
     // What each page holds, before anything is sifted out of it.
@@ -334,7 +348,7 @@ private fun Inside(state: StacqState) {
                 ) { t ->
                     keep.SaveableStateProvider(t) {
                         when (t) {
-                            0 -> Front(state, library, all, sem, feed, over == Over.None && page == null && !sharing && tab == 0, open, share, { pages = listOf(Page.At(it)) }, openAt, resume, fill) { tab = it }
+                            0 -> Front(state, library, all, sem, feed, over == Over.None && page == null && !sharing && tab == 0, open, share, { pages = listOf(Page.At(it)) }, { pages = listOf(Page.Asks(it.key, it.name)) }, resume, fill) { tab = it }
                             1 -> Feed(finds[1], library.trouble, grids[0], true, sifted(1), pagePadding(136.dp), open) { Empty("No question papers yet", "Have one from last year? Share it and everyone gets it.", share) }
                             2 -> Feed(finds[2], library.trouble, grids[1], false, sifted(2), pagePadding(136.dp), open) { Empty("No study material yet", "Share your notes and everyone gets them.", share) }
                             else -> Saved(library, finds[3].orEmpty(), marks, sifted(3), open)
@@ -395,7 +409,7 @@ private fun Inside(state: StacqState) {
                 over = Over.None
                 pages = listOf(p)
             }
-            More(news.count { it.at > state.seen }, behind, { over = Over.Alerts }, { to(Page.At(it)) }, { to(Page.Uploads) }) { to(Page.Settings) }
+            More(news.count { it.at > state.seen }, behind, { over = Over.Alerts }, { to(Page.At(it)) }, { to(Page.Uploads) }, { to(Page.Help) }) { to(Page.Settings) }
         }
         Popup(over == Over.Semester, TransformOrigin(0.3f, 0f), Modifier.align(Alignment.TopStart), everything) { behind ->
             SemesterMenu(state, sem, behind) {
@@ -407,6 +421,20 @@ private fun Inside(state: StacqState) {
             Profile(state, behind) {
                 over = Over.None
                 pages = listOf(Page.Settings)
+            }
+        }
+
+        // From below, so the stars are near the thumb and the keyboard lifts it.
+        AnimatedVisibility(
+            over == Over.Rate, Modifier.align(Alignment.BottomCenter).imePadding().navigationBarsPadding().padding(10.dp).widthIn(max = 480.dp).outset(SHADE),
+            enter = fadeIn(tween(260)) + slideInVertically(tween(440, easing = Glide)) { it / 3 },
+            exit = fadeOut(tween(180)) + slideOutVertically(tween(300, easing = Glide)) { it / 3 },
+        ) {
+            Box(Modifier.padding(SHADE).pointerInput(Unit) { detectTapGestures {} }) {
+                Rate(state, rememberStill(everything), {
+                    over = Over.None
+                    note = "Sent. Thank you."
+                }) { over = Over.None }
             }
         }
 
@@ -425,6 +453,17 @@ private fun Inside(state: StacqState) {
         }
         Layer(Page.Settings in pages, side, ready) { Settings(state, files, Page.Settings in pages, page is Page.Settings, { pages = pages + Page.Uploads }, shut) }
         Layer(Page.Uploads in pages) { Uploads(state, library, page is Page.Uploads, open, shut) }
+        Layer(Page.Help in pages) {
+            Help(state, page == Page.Help, {
+                shut()
+                note = "Sent. Thank you."
+            }, shut)
+        }
+        // The last one stays while its page goes.
+        val asks = pages.firstNotNullOfOrNull { it as? Page.Asks }
+        val askedOf = remember { arrayOfNulls<Page.Asks>(1) }
+        if (asks != null) askedOf[0] = asks
+        Layer(asks != null) { askedOf[0]?.let { s -> key(s) { Asks(state, library, sem, s.key, s.name, page == s, openAt, shut) } } }
         for (t in Tool.entries) Layer(Page.At(t) in pages) {
             val front = page == Page.At(t)
             when (t) {
@@ -529,7 +568,7 @@ private fun Going(u: Upload, backdrop: Backdrop, retry: () -> Unit, drop: () -> 
 
 /** Panes grow out of the button that opened them. */
 @Composable
-private fun Popup(visible: Boolean, from: TransformOrigin, modifier: Modifier, page: LayerBackdrop, content: @Composable (Still) -> Unit) =
+internal fun Popup(visible: Boolean, from: TransformOrigin, modifier: Modifier, page: LayerBackdrop, content: @Composable (Still) -> Unit) =
     AnimatedVisibility(
         visible, modifier.statusBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp).outset(SHADE),
         enter = fadeIn(tween(220)) + scaleIn(tween(380, easing = Glide), 0.8f, from),
@@ -546,7 +585,7 @@ private fun pagePadding(head: Dp = 78.dp) = PaddingValues(
 @Composable
 private fun Front(
     state: StacqState, library: Library, all: List<Paper>?, sem: Int, feed: LazyListState, awake: Boolean, open: (Paper) -> Unit, share: () -> Unit, use: (Tool) -> Unit,
-    openAt: (Asked) -> Unit, resume: (Paper, Last) -> Unit, fill: (Paper) -> Unit, go: (Int) -> Unit,
+    ask: (Subject) -> Unit, resume: (Paper, Last) -> Unit, fill: (Paper) -> Unit, go: (Int) -> Unit,
 ) {
     // After a few seconds without an answer, say so instead of keeping people waiting.
     var late by remember(sem) { mutableStateOf(false) }
@@ -562,7 +601,7 @@ private fun Front(
     val notes = all.orEmpty().filter { it.note }
     val tall = (118 + 40 * LocalDensity.current.fontScale).dp
     val asking = rememberAsking(state, library, sem)
-    val picked = remember(asking.groups) { pick(asking.groups.values) }
+    val topics = remember(asking.subjects, asking.groups) { askers(asking.subjects.orEmpty(), asking.groups) }
     val last = state.last
     val pool = library.everyone()
     val reading = remember(pool, last?.id) { pool?.find { it.id == last?.id } }
@@ -575,10 +614,10 @@ private fun Front(
         if (all == null && late) item(key = "late") {
             Label("Can't connect right now. " + (library.trouble ?: "Check your internet; this fills in by itself."), Theme.type.body, Theme.colors.muted, Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp))
         }
-        item(key = "papers") { Slider("Question papers", papers, waiting, (206 * LocalDensity.current.fontScale.coerceIn(1f, 1.3f)).dp, tall, "Add a question paper", { go(1) }, share, 1) { p, m -> PaperCard(p, m.height(tall), fill = true) { open(p) } } }
+        item(key = "papers") { Slider("Question papers", papers, waiting, (192 * LocalDensity.current.fontScale.coerceIn(1f, 1.3f)).dp, tall, "Add a question paper", { go(1) }, share, 1) { p, m -> PaperCard(p, m.height(tall), fill = true) { open(p) } } }
         item(key = "notes") { Slider("Study materials", notes, waiting, 304.dp, 136.dp, "Add study material", { go(2) }, share, 2) { p, m -> NoteCard(p, m, "${p.by}, ${ago(p.at)}") { open(p) } } }
         if (last != null && reading != null) item(key = "reading") { Box(Modifier.animateItem().arrive(3)) { Resume(reading, last) { resume(reading, last) } } }
-        if (picked.list.isNotEmpty()) item(key = "questions") { Box(Modifier.animateItem().arrive(4)) { Practice(picked, openAt) { use(if (picked.again) Tool.Repeated else Tool.Find) } } }
+        if (topics.isNotEmpty()) item(key = "questions") { Box(Modifier.animateItem().arrive(4)) { Practice(topics, ask) } }
         if (gaps.isNotEmpty()) item(key = "missing") {
             Box(Modifier.animateItem().arrive(5)) {
                 Lacking(gaps, { g -> fill(Paper("", false, g.subject.name.take(60), g.subject.code.take(12), state.course, g.subject.sem, "", g.years.first(), 0, state.auth.user?.uid.orEmpty(), "", 0)) }) { use(Tool.Department) }

@@ -143,6 +143,41 @@ fun Repeated(state: StacqState, library: Library, startSem: Int, front: Boolean,
     }
 }
 
+/** One subject: what came back, then everything else its papers asked. */
+@Composable
+fun Asks(state: StacqState, library: Library, sem: Int, key: String, name: String, front: Boolean, openAt: (Asked) -> Unit, close: () -> Unit) {
+    val asking = rememberAsking(state, library, sem)
+    val all = asking.groups[key].orEmpty()
+    val (often, once) = remember(all) { all.partition { it.times > 1 } }
+    var most by remember { mutableIntStateOf(30) }
+    BackHandler(front, close)
+    GlassPage(name, Icons.back, "Back", close) {
+        if (all.isEmpty()) {
+            if (asking.waiting) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { repeat(3) { Box(Modifier.fillMaxWidth().height(96.dp).pulse(RoundedRectangle(26.dp))) } }
+            else Nothing(asking.trouble ?: "No questions here yet.")
+        }
+        Repeats(often, openAt)
+        if (once.isNotEmpty()) {
+            Counted(if (often.isEmpty()) "All questions" else "Asked once", "${once.size}", Modifier.padding(top = if (often.isEmpty()) 0.dp else 24.dp, bottom = 10.dp))
+            // Long ones first, as they carry the marks.
+            val list = remember(once) { once.map { it.lead }.sortedWith(compareBy<Asked> { it.q.short }.thenByDescending { it.paper.year }) }
+            Group {
+                list.take(most).forEachIndexed { i, a ->
+                    if (i > 0) Line()
+                    Row(Modifier.fillMaxWidth().press { openAt(a) }.padding(start = 18.dp, end = 12.dp, top = 13.dp, bottom = 13.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
+                            Label(a.q.text, Theme.type.body.copy(lineHeight = 21.sp, fontSize = 15.5.sp), maxLines = 4)
+                            Label(a.where(), Theme.type.small, Theme.colors.muted)
+                        }
+                        Icon(Icons.next, Theme.colors.muted, 16.dp)
+                    }
+                }
+            }
+            if (list.size > most) Solid("Show more", Modifier.padding(top = 12.dp).fillMaxWidth()) { most += 30 }
+        }
+    }
+}
+
 @Composable
 private fun Counted(name: String, count: String, modifier: Modifier) = Row(modifier.fillMaxWidth().padding(start = 4.dp, end = 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
     Label(name, Theme.type.title, modifier = Modifier.semantics { heading() })

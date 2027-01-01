@@ -46,6 +46,13 @@ class Upload(var paper: Paper, val file: File) {
 /** Where a student stopped reading: [sheet] and how far down it, and the [page] of [count] that was in the middle. */
 class Last(val id: String, val sheet: Int, val top: Float, val page: Int, val count: Int)
 
+private const val DAY = 86_400_000L
+
+/** Whether to ask how Stacq is: after three days and eight opened files, then each month with ten more, or three months once they have answered. */
+fun due(now: Long, first: Long, opens: Int, asked: Long, opensThen: Int, answered: Boolean): Boolean =
+    if (asked == 0L) first > 0 && now - first >= 3 * DAY && opens >= 8
+    else now - asked >= (if (answered) 90 else 30) * DAY && opens - opensThen >= 10
+
 /**
  * The student and their choices. The profile lives in Firestore and is copied
  * on the phone, so a returning student gets in at once, even offline.
@@ -58,8 +65,22 @@ class StacqState(private val prefs: SharedPreferences, val files: Files, val aut
     val opened get() = prefs.getString("opened", "").orEmpty().lines().filter { it.isNotEmpty() }
 
     fun open(p: Paper) {
-        prefs.edit { putString("opened", (listOf(p.subject) + opened).distinct().take(12).joinToString("\n")) }
+        prefs.edit { putString("opened", (listOf(p.subject) + opened).distinct().take(12).joinToString("\n")).putInt("opens", prefs.getInt("opens", 0) + 1) }
         office?.count(p)
+    }
+
+    init {
+        if (!prefs.contains("first")) prefs.edit { putLong("first", System.currentTimeMillis()) }
+    }
+
+    fun timeToAsk() = due(System.currentTimeMillis(), prefs.getLong("first", 0), prefs.getInt("opens", 0), prefs.getLong("asked", 0), prefs.getInt("asked_opens", 0), prefs.getBoolean("answered", false))
+
+    /** They are being asked now. Until they answer, that counts as not now. */
+    fun asked() = prefs.edit { putLong("asked", System.currentTimeMillis()).putInt("asked_opens", prefs.getInt("opens", 0)).putBoolean("answered", false) }
+
+    suspend fun tell(kind: com.stacq.ptu.screens.Tell, stars: Int, words: String) {
+        (office ?: throw Problem("You are signed out. Sign in and try again.")).tell(kind.name.lowercase(), stars, words)
+        if (stars > 0) prefs.edit { putBoolean("answered", true) }
     }
 
     /** The file read last. Kept on this phone only. */

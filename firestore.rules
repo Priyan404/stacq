@@ -102,11 +102,24 @@ service cloud.firestore {
       allow delete: if student() && resource.data.uid == me();
     }
 
+    // Problems, ideas and ratings. Seen by whoever runs Stacq, and by the student who wrote them.
+    match /feedback/{id} {
+      allow read, delete: if runs() || student() && resource.data.uid == me();
+      allow create: if student() && id.matches('.+_[0-9]{13}') && id.split('_')[0] == me()
+        && request.resource.data.keys().hasOnly(['uid', 'kind', 'stars', 'text', 'app', 'phone', 'at'])
+        && request.resource.data.keys().hasAll(['uid', 'kind', 'stars', 'text', 'app', 'phone', 'at'])
+        && request.resource.data.uid == me() && request.resource.data.at == request.time
+        && request.resource.data.kind in ['problem', 'idea', 'rating']
+        && request.resource.data.stars is int && request.resource.data.stars >= 0 && request.resource.data.stars <= 5
+        && (request.resource.data.kind == 'rating' ? request.resource.data.stars > 0 && words(request.resource.data.text, 0, 1000) : words(request.resource.data.text, 1, 1000))
+        && words(request.resource.data.app, 1, 20) && words(request.resource.data.phone, 1, 80);
+    }
+
     // Only the owner of the project reads these, in the Firebase console.
     match /reports/{id} {
       allow create, update: if student() && id == request.resource.data.paper + '_' + me()
         && request.resource.data.keys().hasOnly(['paper', 'uid', 'reason', 'at'])
-        && request.resource.data.uid == me() && words(request.resource.data.reason, 1, 60)
+        && request.resource.data.uid == me() && words(request.resource.data.reason, 1, 300)
         && request.resource.data.at == request.time
         && exists(/databases/$(db)/documents/papers/$(request.resource.data.paper));
     }

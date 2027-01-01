@@ -102,17 +102,27 @@ class QuestionsTest {
 
     @Test fun twiceInOnePaperIsNotARepeat() = assertEquals(1, repeats(listOf(asked("a", 2021, "Compare RISC and CISC."), asked("a", 2021, "Compare CISC and RISC"))).single().times)
 
-    @Test fun homeShowsTheMostAskedFirst() {
-        fun many(vararg times: Int, name: String) = times.mapIndexed { i, n -> Repeat((0 until n).map { asked("$name$i$it", 2024 - it, "Explain the ${name} topic number $i in full detail") }) }
-        val often = com.stacq.ptu.screens.pick(listOf(many(2, 1, 4, name = "alpha"), many(3, 1, name = "beta")))
-        assertTrue(often.again)
-        assertEquals(listOf(4, 3, 2), often.list.map { it.times })
-        // Too few came back: the rest come from each subject in turn.
-        val few = com.stacq.ptu.screens.pick(listOf(many(2, 1, 1, name = "alpha"), many(1, 1, name = "beta")))
-        assertFalse(few.again)
-        assertEquals(listOf("alpha", "alpha", "beta", "alpha", "beta"), few.list.map { it.lead.q.text.split(' ')[2] })
-        // Neither short questions nor what was read badly.
-        assertEquals(0, com.stacq.ptu.screens.pick(listOf(listOf(Repeat(listOf(asked("a", 2024, "Define a compiler in one sentence.", 2, "A"))), Repeat(listOf(asked("a", 2024, "8 . 1 | = 0 1 x 2 3 4 ~ 1 9 3 ab")))))).list.size)
+    @Test fun asksForAnOpinionOnlyNowAndThen() {
+        val day = 86_400_000L
+        val t = 1_000 * day
+        assertFalse(due(t, t - 2 * day, 50, 0, 0, false))
+        assertFalse(due(t, t - 9 * day, 7, 0, 0, false))
+        assertTrue(due(t, t - 3 * day, 8, 0, 0, false))
+        // Asked before: a month later if they said not now, three if they answered, and only with more use.
+        assertFalse(due(t, 1, 30, t - 29 * day, 8, false))
+        assertTrue(due(t, 1, 30, t - 30 * day, 8, false))
+        assertFalse(due(t, 1, 17, t - 60 * day, 8, false))
+        assertFalse(due(t, 1, 30, t - 60 * day, 8, true))
+        assertTrue(due(t, 1, 30, t - 90 * day, 8, true))
+    }
+
+    @Test fun homeShowsTheSubjectsThatRepeatMostFirst() {
+        fun many(vararg times: Int) = times.map { n -> Repeat((0 until n).map { asked("$n$it", 2024 - it, "Explain it") }) }
+        val s = listOf("a", "b", "c", "d").map { Subject(it, it, "", 1, emptyList()) }
+        val t = com.stacq.ptu.screens.askers(s, mapOf("a" to many(1, 1, 1), "b" to many(2, 1), "c" to many(3, 2), "d" to emptyList()))
+        assertEquals(listOf("c", "b", "a"), t.map { it.subject.key })
+        assertEquals(listOf(2, 1, 0), t.map { it.again })
+        assertEquals(listOf(2, 2, 3), t.map { it.all })
     }
 
     @Test fun homeShowsWhatIsMissing() {

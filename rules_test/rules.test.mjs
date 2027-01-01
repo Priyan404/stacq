@@ -120,7 +120,28 @@ test('reports are write-only and need a real paper', async () => {
   await seed('papers/' + ID, paper());
   await assertSucceeds(setDoc(doc(db('b'), 'reports/' + ID + '_b'), r));
   await assertFails(setDoc(doc(db('a'), 'reports/' + ID + '_b'), r));
+  await assertSucceeds(setDoc(doc(db('b'), 'reports/' + ID + '_b'), { ...r, reason: 'x'.repeat(300) }));
+  await assertFails(setDoc(doc(db('b'), 'reports/' + ID + '_b'), { ...r, reason: 'x'.repeat(301) }));
   await assertFails(getDoc(doc(db('b'), 'reports/' + ID + '_b')));
+});
+
+test('feedback is seen only by its writer and whoever runs Stacq', async () => {
+  const f = { uid: 'a', kind: 'problem', stars: 0, text: 'It stops', app: '3.1', phone: 'Pixel, Android 16', at: serverTimestamp() };
+  const at = 'feedback/a_1767250000000';
+  await assertSucceeds(setDoc(doc(db('a'), at), f));
+  await assertSucceeds(setDoc(doc(db('a'), 'feedback/a_1767250000001'), { ...f, kind: 'rating', stars: 4, text: '' }));
+  await assertFails(setDoc(doc(db('b'), 'feedback/a_1767250000002'), f));
+  await assertFails(setDoc(doc(db('b'), 'feedback/a_1767250000002'), { ...f, uid: 'b' }));
+  await assertFails(setDoc(doc(db('a'), 'feedback/a_1'), f));
+  for (const bad of [{ kind: 'x' }, { stars: 6 }, { kind: 'rating' }, { text: '' }, { text: 'x'.repeat(1001) }, { phone: 7 }, { uid: 'b' }, { mail: 'a' }])
+    await assertFails(setDoc(doc(db('a'), 'feedback/a_1767250000003'), { ...f, ...bad }));
+  await assertFails(updateDoc(doc(db('a'), at), { text: 'Changed' }));
+  await assertFails(getDoc(doc(db('b'), at)));
+  await assertFails(deleteDoc(doc(db('b'), at)));
+  await assertSucceeds(getDocs(query(collection(db('a'), 'feedback'), where('uid', '==', 'a'))));
+  await seed('admins/b', { on: true });
+  await assertSucceeds(getDocs(collection(db('b'), 'feedback')));
+  await assertSucceeds(deleteDoc(doc(db('a'), at)));
 });
 
 test('questions come from whoever shared the paper', async () => {
