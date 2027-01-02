@@ -22,6 +22,9 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -83,9 +86,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.kyant.backdrop.backdrops.layerBackdrop
@@ -110,9 +115,17 @@ import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+/** Beside the pages and between them. */
+val GAP = 12.dp
+/** Free below the last page, for the bar. */
+private val FLOOR = 130.dp
+/** The bar on top, at the usual size of letters. */
+private val BAR = 56.dp
 
 /** Android's PDF reader, which allows one open page at a time. */
 private class Pages(file: File) {
@@ -130,7 +143,8 @@ private class Pages(file: File) {
                 val b = Bitmap.createBitmap(width, (width * shapes[i]).toInt().coerceIn(1, 8000), Bitmap.Config.ARGB_8888)
                 b.eraseColor(android.graphics.Color.WHITE)
                 page.render(b, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                b.asImageBitmap()
+                // Handed to the graphics chip here, so no frame has to wait for it.
+                (b.copy(Bitmap.Config.HARDWARE, false)?.also { b.recycle() } ?: b).asImageBitmap()
             }
         }
     }
@@ -150,6 +164,8 @@ fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: susp
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val backdrop = rememberLayerBackdrop()
+    // Where the first page starts: under the bar, with room between the two.
+    val roof = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + (BAR * LocalDensity.current.fontScale.coerceAtLeast(1f)) + 26.dp
     var progress by remember { mutableFloatStateOf(0f) }
     var file by remember { mutableStateOf<File?>(null) }
     var pages by remember { mutableStateOf<Pages?>(null) }
@@ -159,6 +175,10 @@ fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: susp
     var flagging by remember { mutableStateOf(false) }
     var again by remember { mutableIntStateOf(0) }
     var list by remember { mutableStateOf<LazyListState?>(null) }
+    val pulled = remember { mutableStateOf(false) }
+    // Opened from a search, the keyboard would stay over the pages.
+    val focus = LocalFocusManager.current
+    LaunchedEffect(Unit) { focus.clearFocus() }
     BackHandler(open) { if (flagging) flagging = false else if (menu) menu = false else close(null) }
 
     // Nothing heavy happens while the page grows; the picture from the card stands in for it.
@@ -211,10 +231,10 @@ fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: susp
                 scaleY = s
                 if (art != null) {
                     translationX = 12.dp.toPx() * (t - s)
-                    translationY = 110.dp.toPx() * (t - s)
+                    translationY = roof.toPx() * (t - s)
                 }
-            }) { Sheets(doc, page, top, mark, art, { list = it }) { sheet, down, middle -> stopped(Last(p.id, sheet, down, middle, doc.shapes.size)) } }
-            if (art != null) Ghost(art, grown) { if (!shown) 1f else ((1 - grown()) * 4).coerceIn(0f, 1f) }
+            }) { Sheets(doc, page, top, mark, art, roof, { pulled.value }, { list = it }) { sheet, down, middle -> stopped(Last(p.id, sheet, down, middle, doc.shapes.size)) } }
+            if (art != null) Ghost(art, grown, roof) { if (!shown) 1f else ((1 - grown()) * 4).coerceIn(0f, 1f) }
             if (doc == null && still) Column(Modifier.align(Alignment.Center).padding(36.dp).clip(com.kyant.shapes.RoundedRectangle(30.dp)).background(c.card).padding(20.dp), Arrangement.spacedBy(18.dp), Alignment.CenterHorizontally) {
                 if (problem == null) {
                     val ink = c.ink
@@ -228,14 +248,17 @@ fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: susp
         }
 
         AnimatedVisibility(still && open, Modifier.fillMaxSize(), enter = fadeIn(tween(260)), exit = fadeOut(tween(110))) { Box(Modifier.fillMaxSize()) {
-        val sheets = pages?.shapes?.size ?: 0
-        if (sheets >= BOOK) list?.let { Grip(it, sheets, backdrop) }
+        pages?.shapes?.takeIf { it.size > 1 }?.let { shapes -> list?.let { Grip(it, shapes, roof, FLOOR, backdrop) { on -> pulled.value = on } } }
         Row(Modifier.statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             GlassIconButton(Icons.close, "Close", { close(null) }, backdrop, boost = overPaper())
             GlassBar(backdrop, Modifier.weight(1f), overPaper()) {
                 Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 20.dp, vertical = 5.dp), Arrangement.Center) {
-                    Label(p.subject, Theme.type.strong.copy(lineHeight = Theme.type.small.lineHeight), maxLines = 1)
-                    Label("${p.detail}, by ${p.by}", Theme.type.small.copy(lineHeight = Theme.type.tiny.lineHeight * 1.2f), c.ink.copy(alpha = 0.78f), maxLines = 1)
+                    val head = Theme.type.strong.copy(lineHeight = Theme.type.small.lineHeight)
+                    Row {
+                        Label(p.subject, head, modifier = Modifier.weight(1f, false), maxLines = 1)
+                        if (p.part > 0) Label(", Unit ${p.part}", head, maxLines = 1)
+                    }
+                    Label("${p.topic.ifEmpty { p.detail }}, by ${p.by}", Theme.type.small.copy(lineHeight = Theme.type.tiny.lineHeight * 1.2f), c.ink.copy(alpha = 0.78f), maxLines = 1)
                 }
             }
             GlassIconButton(Icons.warn, "Report", { menu = false; flagging = true }, backdrop, tint = c.red, boost = overPaper())
@@ -316,21 +339,21 @@ private fun Tool(icon: androidx.compose.ui.graphics.vector.ImageVector, label: S
 
 /** The picture of the first page, on its way from the card to where the real page will be. */
 @Composable
-private fun Ghost(art: ImageBitmap, grown: () -> Float, seen: () -> Float) = Box(Modifier.fillMaxWidth().aspectRatio(1f / 1.414f).graphicsLayer {
+private fun Ghost(art: ImageBitmap, grown: () -> Float, roof: Dp, seen: () -> Float) = Box(Modifier.fillMaxWidth().aspectRatio(1f / 1.414f).graphicsLayer {
     val t = grown()
     alpha = seen()
     transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
     scaleX = 1 - 24.dp.toPx() / size.width * t
     scaleY = scaleX
     translationX = 12.dp.toPx() * t
-    translationY = 110.dp.toPx() * t
+    translationY = roof.toPx() * t
     shape = com.kyant.shapes.RoundedRectangle(10.dp)
     clip = true
 }.background(Color.White)) { Image(art, null, Modifier.fillMaxWidth(), Alignment.TopCenter, ContentScale.FillWidth) }
 
 /** The pages, one under another. Two fingers zoom; when zoomed, one finger moves around. It opens at [top] of page [from], and with [mark] shows the place for a moment. */
 @Composable
-private fun Sheets(doc: Pages, from: Int, top: Float, mark: Boolean, art: ImageBitmap?, has: (LazyListState) -> Unit, rests: (Int, Float, Int) -> Unit) {
+private fun Sheets(doc: Pages, from: Int, top: Float, mark: Boolean, art: ImageBitmap?, roof: Dp, pulled: () -> Boolean, has: (LazyListState) -> Unit, rests: (Int, Float, Int) -> Unit) {
     var scale by remember { mutableFloatStateOf(1f) }
     var shift by remember { mutableStateOf(Offset.Zero) }
     BoxWithConstraints(
@@ -393,12 +416,19 @@ private fun Sheets(doc: Pages, from: Int, top: Float, mark: Boolean, art: ImageB
                 translationX = shift.x
                 translationY = shift.y
             }, list,
-            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 110.dp, bottom = 130.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(start = GAP, end = GAP, top = roof, bottom = FLOOR), verticalArrangement = Arrangement.spacedBy(GAP),
         ) {
             items(doc.shapes.size) { i ->
-                val page by produceState<ImageBitmap?>(null, i) { value = doc.draw(i, width) }
+                val page by produceState<ImageBitmap?>(null, i) {
+                    // While someone pulls through the file a small picture is enough, and it is there at once.
+                    if (pulled()) {
+                        value = doc.draw(i, width / 4)
+                        snapshotFlow { pulled() }.first { !it }
+                    }
+                    value = doc.draw(i, width)
+                }
                 Box(Modifier.fillMaxWidth().aspectRatio(1f / doc.shapes[i]).clip(com.kyant.shapes.RoundedRectangle(10.dp)).background(Color.White).semantics { contentDescription = "Page ${i + 1} of ${doc.shapes.size}" }) {
-                    val clear by animateFloatAsState(if (page != null) 1f else 0f, tween(200), label = "page")
+                    val clear by animateFloatAsState(if (page != null) 1f else 0f, tween(if (pulled()) 0 else 200), label = "page")
                     if (i == 0 && art != null && clear < 1f) Image(art, null, Modifier.fillMaxWidth(), Alignment.TopCenter, ContentScale.FillWidth)
                     page?.let { Image(it, null, Modifier.fillMaxSize().graphicsLayer { alpha = clear }, contentScale = ContentScale.Fit) }
                     if (i == from) Box(Modifier.fillMaxSize().drawBehind {

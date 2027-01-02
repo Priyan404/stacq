@@ -138,7 +138,7 @@ fun Banners(
     }
     if (Turn.last == null) Turn.last = state.front
     val next = buildList {
-        for (p in fresh) add(Ad(p.id, if (p.note) Coat.Notes else Coat.Paper, if (p.note) "New ${p.type.lowercase()}, ${ago(p.at)}" else "New, ${short(p.type)} ${p.year}", p.subject, if (p.note) "Read it" else "Open paper", p) { open(p) })
+        for (p in fresh) add(Ad(p.id, if (p.note) Coat.Notes else Coat.Paper, if (p.unit.isNotEmpty()) "New, ${p.unit}" else if (p.note) "New ${p.type.lowercase()}, ${ago(p.at)}" else "New, ${short(p.type)} ${p.year}", p.subject, if (p.note) "Read it" else "Open paper", p) { open(p) })
         add(Ad("welcome", Coat.Welcome, "${greeting(hour)}, ${state.name.trim().substringBefore(' ')}", "Let’s learn together.", "Browse papers", go = papers))
         missing?.let { n ->
             add(Ad("missing", Coat.Missing, "Semester $sem", if (n == 0) "Every paper is here." else if (n == 1) "One paper still missing." else "$n papers still missing.", if (n == 0) "Have a look" else "See which", go = department))

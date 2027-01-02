@@ -69,7 +69,7 @@ fun Resume(p: Paper, last: Last, go: () -> Unit) = Column {
         Mark(p)
         Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
             // One line each. The page comes first, as the end is what a narrow phone leaves out.
-            val what = if (p.year > 0) "${short(p.type)} ${p.year}" else p.type
+            val what = if (p.year > 0) "${short(p.type)} ${p.year}" else p.unit.ifEmpty { p.type }
             Label(p.subject, Theme.type.strong, maxLines = 1)
             Label(if (last.count > 1) "Page ${last.page + 1} of ${last.count}, $what" else what, Theme.type.small, c.muted, maxLines = 1)
         }

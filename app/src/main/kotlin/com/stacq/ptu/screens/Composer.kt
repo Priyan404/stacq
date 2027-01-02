@@ -85,7 +85,7 @@ import kotlinx.coroutines.launch
 private const val FIRST_YEAR = 2000
 
 private enum class Ask(val title: String) {
-    File("Share"), Pages("Pages"), Kind("What is it?"), Subject("Subject"), Code("Subject code"), Year("Exam year"), Type("Type"),
+    File("Share"), Pages("Pages"), Kind("What is it?"), Subject("Subject"), Code("Subject code"), Year("Exam year"), Type("Type"), Unit("Which part?"),
     Course("Course"), Semester("Semester"), Review("Ready to share"), Sending("")
 }
 
@@ -172,6 +172,8 @@ private fun Steps(open: Boolean, state: StacqState, library: Library, startSem: 
     var code by remember { mutableStateOf((edit ?: start)?.code.orEmpty()) }
     var year by remember { mutableIntStateOf((edit ?: start)?.year ?: 0) }
     var type by remember { mutableStateOf(edit?.type.orEmpty()) }
+    var part by remember { mutableIntStateOf(edit?.part ?: 0) }
+    var topic by remember { mutableStateOf(edit?.topic.orEmpty()) }
     var course by remember { mutableStateOf((edit ?: start)?.course ?: state.course) }
     var sem by remember { mutableIntStateOf((edit ?: start)?.sem ?: startSem) }
 
@@ -215,6 +217,7 @@ private fun Steps(open: Boolean, state: StacqState, library: Library, startSem: 
                 // Optional, so it is only asked when the subject had to be typed. Otherwise the last page offers it.
                 Ask.Code -> a !in said + found + given && Ask.Subject !in found
                 Ask.Type -> type.isEmpty()
+                Ask.Unit -> note == true && a !in said + given
                 Ask.Semester -> a !in said + found + given || sem > semesters(course)
                 else -> a !in said + found + given
             }
@@ -257,6 +260,7 @@ private fun Steps(open: Boolean, state: StacqState, library: Library, startSem: 
         if (Ask.Code !in said) code = from?.code.orEmpty()
         if (Ask.Year !in said) year = from?.year ?: 0
         if (Ask.Type !in said) type = edit?.type.orEmpty()
+        if (Ask.Unit !in said) { part = edit?.part ?: 0; topic = edit?.topic.orEmpty() }
         if (Ask.Course !in said) course = from?.course ?: state.course
         if (Ask.Semester !in said) sem = from?.sem ?: startSem
         found = emptySet()
@@ -364,6 +368,7 @@ private fun Steps(open: Boolean, state: StacqState, library: Library, startSem: 
     fun result() = Paper(
         edit?.id.orEmpty(), note == true, subject.trim().replace(Regex("\\s+"), " "), code, course, sem, type, if (note == true) 0 else year,
         edit?.size ?: file?.length() ?: 0, edit?.uid ?: state.auth.user?.uid.orEmpty(), edit?.by ?: state.name, edit?.at ?: System.currentTimeMillis(),
+        unit = if (note == true) unitOf(part, topic) else "",
     )
 
     fun finish() {
@@ -524,6 +529,17 @@ private fun Steps(open: Boolean, state: StacqState, library: Library, startSem: 
                         }
                     }
 
+                    Ask.Unit -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            (0..5).chunked(2).forEach { two ->
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { two.forEach { n -> Tile(if (n == 0) "Whole subject" else "Unit $n", part == n, Modifier.weight(1f)) { part = n } } }
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Field("Lesson name, if you like", topic, { topic = it }, last = true, most = 48) { answered(Ask.Unit) }
+                        Next("Next") { answered(Ask.Unit) }
+                    }
+
                     Ask.Course -> {
                         val tall = (LocalConfiguration.current.screenHeightDp * 0.42f).dp
                         val all = remember { listOf(state.course, EVERYONE) + (courses - state.course) }
@@ -557,6 +573,7 @@ private fun Steps(open: Boolean, state: StacqState, library: Library, startSem: 
                             Fix("Code", p.code.ifEmpty { "Add code" }) { go(Ask.Code) }
                             if (!p.note) Fix("Year", "${p.year}") { go(Ask.Year) }
                             Fix("Type", p.type) { go(Ask.Type) }
+                            if (p.note) Fix("Part", p.unit.ifEmpty { "Whole subject" }) { go(Ask.Unit) }
                             Fix("Course", courseName(p.course)) { go(Ask.Course) }
                             Fix("Semester", "Semester ${p.sem}") { go(Ask.Semester) }
                         }

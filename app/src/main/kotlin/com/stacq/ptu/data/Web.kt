@@ -84,7 +84,7 @@ object Web {
     }
 
     private fun details(p: Paper, by: String) = JSONObject().put("note", JSONObject().put("booleanValue", p.note)).put("subject", text(p.subject)).put("code", text(p.code))
-        .put("course", text(p.course)).put("sem", number(p.sem)).put("type", text(p.type)).put("year", number(p.year)).put("by", text(by))
+        .put("course", text(p.course)).put("sem", number(p.sem)).put("type", text(p.type)).put("year", number(p.year)).put("by", text(by)).put("unit", text(p.unit))
 
     private suspend fun commit(writes: List<JSONObject>) = ask("commit", JSONObject().put("writes", JSONArray(writes)))
 
@@ -164,6 +164,7 @@ object Web {
             d.getString("name").substringAfterLast('/'), f.getJSONObject("note").getBoolean("booleanValue"), s("subject"), s("code"), s("course"), n("sem").toInt(),
             s("type"), n("year").toInt(), n("size"), s("uid"), s("by"), Instant.parse(f.getJSONObject("at").getString("timestampValue")).toEpochMilli(),
             f.optJSONObject("hidden")?.optBoolean("booleanValue") == true || (f.optJSONObject("flags")?.optLong("integerValue") ?: 0) >= DOUBTS,
+            f.optJSONObject("unit")?.optString("stringValue").orEmpty(),
         )
     } catch (_: org.json.JSONException) {
         null

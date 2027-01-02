@@ -167,7 +167,7 @@ fun Alerts(news: List<Paper>, state: StacqState, backdrop: Backdrop, open: (Pape
                 Column(Modifier.heightIn(max = 460.dp).clip(RoundedRectangle(24.dp)).verticalScroll(rememberScrollState())) {
                     list.forEach { n ->
                         val p = n.paper
-                        if (p != null) Told(p.subject, "${p.by} shared ${if (p.note) p.type.lowercase() else "${short(p.type)} ${p.year}"}, ${ago(p.at)}", p.at > before, { open(p) }) {
+                        if (p != null) Told(p.subject, "${p.by} shared ${if (p.note) p.unit.ifEmpty { p.type.lowercase() } else "${short(p.type)} ${p.year}"}, ${ago(p.at)}", p.at > before, { open(p) }) {
                             FirstPage(p, Modifier.size(46.dp), 14.dp)
                         }
                         else n.event?.let { e ->

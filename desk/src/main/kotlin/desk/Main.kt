@@ -40,7 +40,7 @@ fun main() {
         .put("skipped", JSONArray(work.skipped.map { JSONArray(listOf(it.first, it.second)) }))
         .put("items", JSONArray(work.items.map { i ->
             JSONObject().put("id", i.id).put("name", i.name).put("pages", i.leaves.size).put("note", i.note ?: JSONObject.NULL).put("subject", i.subject).put("code", i.code).put("course", i.course)
-                .put("sem", i.sem).put("type", i.type).put("year", i.year).put("missing", JSONArray(i.missing())).put("guessed", JSONArray(i.guessed.toList())).put("state", i.state).put("problem", i.problem)
+                .put("sem", i.sem).put("type", i.type).put("year", i.year).put("unit", i.unit).put("missing", JSONArray(i.missing())).put("guessed", JSONArray(i.guessed.toList())).put("state", i.state).put("problem", i.problem)
                 .put("twin", if (i.state == "new") work.twin(i) else "").put("ready", i.pdf != null).put("asked", if (i.note == false) i.questions.size else 0)
         }))
 
@@ -56,6 +56,7 @@ fun main() {
                 "course" -> i.course = o.getString(k).takeIf { it == EVERYONE || it in courses }.orEmpty()
                 "sem" -> i.sem = o.getInt(k).coerceIn(0, 8)
                 "type" -> i.type = o.getString(k).takeIf { it.substringBefore(',') in paperTypes + noteTypes }?.take(30).orEmpty()
+                "unit" -> i.unit = o.getString(k).trim().replace(Regex("\\s+"), " ").take(60)
                 "year" -> i.year = o.getInt(k).takeIf { it in 1990..thisYear() } ?: 0
             }
         }

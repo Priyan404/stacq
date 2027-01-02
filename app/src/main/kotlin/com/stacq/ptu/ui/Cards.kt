@@ -147,10 +147,14 @@ fun NoteCard(p: Paper, modifier: Modifier = Modifier, foot: String, art: ImageBi
     val c = Theme.colors
     Row(modifier.press(onClick).clip(RoundedRectangle(28.dp)).background(c.card).height((136 * LocalDensity.current.fontScale.coerceIn(1f, 1.6f)).dp).padding(8.dp)) {
         Column(Modifier.weight(1f).fillMaxHeight().padding(start = 9.dp, end = 12.dp, top = 6.dp, bottom = 6.dp)) {
-            Tag(p.type)
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Box(Modifier.weight(1f, false)) { Tag(p.type) }
+                if (p.part > 0) Tag("Unit ${p.part}")
+            }
             Spacer(Modifier.weight(1f))
             Label(p.subject, Theme.type.strong.copy(fontSize = 18.sp, lineHeight = 21.sp), maxLines = 2)
-            Label(foot, Theme.type.small, c.muted, Modifier.padding(top = 4.dp), maxLines = 1)
+            if (p.topic.isNotEmpty()) Label(p.topic, Theme.type.small.copy(fontWeight = FontWeight.Medium), c.ink.copy(alpha = 0.8f), Modifier.padding(top = 1.dp), maxLines = if (p.subject.length <= 14) 2 else 1)
+            Label(foot, Theme.type.small, c.muted, Modifier.padding(top = if (p.topic.isEmpty()) 4.dp else 0.dp), maxLines = 1)
         }
         FirstPage(p, Modifier.weight(1.08f).fillMaxHeight(), 20.dp, art)
     }

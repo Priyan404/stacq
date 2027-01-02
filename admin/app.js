@@ -56,7 +56,7 @@ function ask(title, text, yes, { typed, red = true } = {}) {
 // ---- What is known ----
 let me = null, lists = null, data = null;
 const short = (c) => c === lists.everyone ? 'All courses' : lists.courses.find((x) => x.name === c)?.short ?? c;
-const label = (p) => [p.type, p.year || ''].join(' ').trim();
+const label = (p) => [p.unit, [p.type, p.year || ''].join(' ').trim()].filter(Boolean).join(', ');
 const hidden = (p) => p.hidden === true || (p.flags ?? 0) >= 3;
 const byItself = (p) => p.hidden !== true && (p.flags ?? 0) >= 3;
 
@@ -301,22 +301,22 @@ const names = { home: 'Home', reports: 'Reports', papers: 'Papers', feedback: 'F
 /** One file: what it looks like, its details, and what can be done. */
 let shown;
 async function open(p) {
-  const side = $('side'), d = { ...p }, kinds = () => d.note ? lists.notes : lists.papers, known = [...new Set([...lists.courses.flatMap((c) => c.list.map((x) => x[2])), ...data.papers.map((x) => x.subject)])].sort();
+  const side = $('side'), d = { ...p, unit: p.unit ?? '' }, kinds = () => d.note ? lists.notes : lists.papers, known = [...new Set([...lists.courses.flatMap((c) => c.list.map((x) => x[2])), ...data.papers.map((x) => x.subject)])].sort();
   const view = el('div', { className: 'first' }), save = button('Save', 'solid', null, { type: 'submit', onclick: null });
   const sel = (k, opts, read = String) => el('select', { value: d[k], onchange: (e) => { d[k] = read(e.target.value); if (k === 'note') { d.type = kinds()[0]; d.year = d.note ? 0 : new Date().getFullYear(); form(); } check(); } }, opts.map(([v, t]) => el('option', { value: v, selected: String(v) === String(d[k]) }, t)));
   const inp = (k, more, read = (v) => v) => el('input', { value: d[k], ...more, oninput: (e) => { d[k] = read(e.target.value); check(); } });
-  const keys = ['note', 'subject', 'code', 'course', 'sem', 'type', 'year'];
+  const keys = ['note', 'subject', 'code', 'course', 'sem', 'type', 'year', 'unit'];
   const good = () => d.subject.trim() && (d.note || d.year >= 1990 && d.year <= 2100);
-  const check = () => { save.disabled = !good() || keys.every((k) => d[k] === p[k]); };
+  const check = () => { save.disabled = !good() || keys.every((k) => d[k] === (p[k] ?? '')); };
   const fields = el('form', { className: 'form', onsubmit: (e) => { e.preventDefault(); change('Details corrected', async () => {
-    const v = Object.fromEntries(keys.map((k) => [k, d[k]])); v.subject = v.subject.trim(); v.code = v.code.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const v = Object.fromEntries(keys.map((k) => [k, d[k]])); v.subject = v.subject.trim(); v.unit = d.note ? v.unit.trim().replace(/\s+/g, ' ') : ''; v.code = v.code.toUpperCase().replace(/[^A-Z0-9]/g, '');
     const b = writeBatch(db); b.update(doc(db, 'papers', p.id), v); write(b, null, 'Corrected', `${named(p)} to ${v.subject}, ${label(v)}, ${short(v.course)}`); await b.commit(); Object.assign(p, v);
   }).then((ok) => ok && side.close()); } });
   const form = () => fields.replaceChildren(
     el('label', { className: 'wide' }, 'Subject', inp('subject', { maxLength: 60, required: true, list: 'known' })), el('datalist', { id: 'known' }, known.map((value) => el('option', { value }))),
     el('label', {}, 'Code', inp('code', { maxLength: 12 })), el('label', {}, 'What it is', sel('note', [[false, 'Question paper'], [true, 'Notes']], (v) => v === 'true')),
     el('label', {}, 'Course', sel('course', [[lists.everyone, 'All courses'], ...lists.courses.map((c) => [c.name, c.short])])), el('label', {}, 'Semester', sel('sem', [...Array(8)].map((_, i) => [i + 1, i + 1]), Number)),
-    el('label', {}, 'Type', sel('type', [...new Set([...kinds(), ...(d.note === p.note ? [p.type] : [])])].map((t) => [t, t]))), !d.note && el('label', {}, 'Year', inp('year', { type: 'number', min: 1990, max: 2100 }, Number)),
+    el('label', {}, 'Type', sel('type', [...new Set([...kinds(), ...(d.note === p.note ? [p.type] : [])])].map((t) => [t, t]))), d.note ? el('label', {}, 'Unit or lesson', inp('unit', { maxLength: 60, placeholder: 'Unit 1, Matrices' })) : el('label', {}, 'Year', inp('year', { type: 'number', min: 1990, max: 2100 }, Number)),
     el('div', { className: 'acts wide' }, save, hidden(p) ? button('Show again', 'soft', () => setHidden([p], false).then((ok) => ok && side.close())) : button('Hide', 'soft', () => setHidden([p], true).then((ok) => ok && side.close())), button('Remove', 'soft red', () => remove([p]))));
   form(); check();
   side.replaceChildren(el('div', { className: 'pane' }, el('div', { className: 'head' }, el('div', { className: 'grow' }, el('h2', {}, p.subject), el('p', {}, el('small', {}, `By ${p.by}, ${ago(ms(p.at))}, ${size(p.size)}`))), round('close', 'Close', () => side.close(), 'glass')), view, fields));

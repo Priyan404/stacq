@@ -193,7 +193,7 @@ function row(i) {
         pick('course', 'Course', courseOptions(), i.course),
         pick('sem', 'Semester', semOptions(i.course), i.sem, Number),
         pick('type', 'Type', typeOptions(i.note, i.type), i.type),
-        i.note === true ? el('span') : type('year', 'Year', i.year || '', (v) => Number(v) || 0, { inputMode: 'numeric', maxLength: 4 }))));
+        i.note === true ? type('unit', 'Unit, lesson', i.unit, undefined, { maxLength: 60 }) : type('year', 'Year', i.year || '', (v) => Number(v) || 0, { inputMode: 'numeric', maxLength: 4 }))));
 }
 
 function draw() {

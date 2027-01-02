@@ -186,4 +186,21 @@ class PlacedTest {
         assertEquals("End semester" to 0, none.base to none.month)
         assertEquals(listOf(nov, may, none), listOf(none, may, nov).sortedWith(orderly("Civil")))
     }
+
+    @Test fun unitsStandInOrder() {
+        fun n(unit: String, type: String = "Notes", subject: String = "Physics", at: Long = 0) = Paper(subject + unit + type, true, subject, "", EVERYONE, 1, type, 0, 1, "u", "n", at, unit = unit)
+        val list = listOf(n("Formulas", at = 9), n("Unit 10"), n("Unit 2, Dielectrics", "Slides"), n("Unit 1, Waves", subject = "Chemistry"), n("Unit 2, Dielectrics"), n("Unit 1, Fields", at = 5))
+        val want = listOf("Unit 1, Fields", "Unit 2, Dielectrics", "Unit 2, Dielectrics", "Unit 10", "Formulas")
+        assertEquals(want + "Unit 1, Waves", together(list).map { it.unit })
+        assertEquals(listOf("Unit 1, Waves") + want, list.sortedWith(orderly("Civil")).map { it.unit })
+        assertEquals("Notes", together(list)[1].type)
+        // Sliding through a day: one of each subject in turn.
+        assertEquals(listOf("Unit 1, Fields", "Unit 1, Waves") + want.drop(1), mixed(list).map { it.unit })
+        assertEquals(want, rank(list, "Civil", 1, emptySet(), 99).filter { it.subject == "Physics" }.map { it.unit })
+        n("Unit 2, Dielectrics").let { assertEquals(2 to "Dielectrics", it.part to it.topic) }
+        n("Unit 3").let { assertEquals(3 to "", it.part to it.topic) }
+        n("Cycle 1, record").let { assertEquals(0 to "Cycle 1, record", it.part to it.topic) }
+        assertEquals("Unit 4, Complex functions", unitOf(4, "  Complex   functions "))
+        assertEquals("", unitOf(0, " "))
+    }
 }

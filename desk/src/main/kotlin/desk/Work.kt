@@ -30,6 +30,8 @@ class Item(val id: Int, val leaves: List<Leaf>) {
     @Volatile var sem = 0
     @Volatile var type = ""
     @Volatile var year = 0
+    /** The part of the subject that notes cover. */
+    @Volatile var unit = ""
     /** Fields set by hand, which reading never changes. */
     val mine = mutableSetOf<String>()
     /** Fields taken from the name of the file or its folder. */
@@ -164,8 +166,8 @@ class Work(private val temp: File) {
 
     private fun Item.take(o: JSONObject) {
         note = o.getBoolean("note"); subject = o.getString("subject"); code = o.getString("code"); course = o.getString("course")
-        sem = o.getInt("sem"); type = o.getString("type"); year = o.getInt("year")
-        mine += listOf("note", "subject", "code", "course", "sem", "type", "year")
+        sem = o.getInt("sem"); type = o.getString("type"); year = o.getInt("year"); unit = o.optString("unit")
+        mine += listOf("note", "subject", "code", "course", "sem", "type", "year", "unit")
     }
 
     @Synchronized private fun add(new: List<Item>) {
@@ -206,10 +208,10 @@ class Work(private val temp: File) {
     fun twin(i: Item): String {
         if (i.key in before) return "You shared this file before"
         if (i.missing().isNotEmpty()) return ""
-        fun same(subject: String, code: String, course: String, sem: Int, type: String, year: Int) =
-            (plain(subject) == plain(i.subject) || code.isNotEmpty() && plain(code) == plain(i.code)) && course == i.course && sem == i.sem && type == i.type && year == (if (i.note == true) 0 else i.year)
-        there.find { it.note == i.note && same(it.subject, it.code, it.course, it.sem, it.type, it.year) }?.let { return "${it.by} already shared this one" }
-        items.takeWhile { it !== i }.find { it.note == i.note && it.missing().isEmpty() && same(it.subject, it.code, it.course, it.sem, it.type, it.year) }?.let { return "Same details as ${it.leaves[0].path.substringAfterLast('/')}" }
+        fun same(subject: String, code: String, course: String, sem: Int, type: String, year: Int, unit: String) =
+            (plain(subject) == plain(i.subject) || code.isNotEmpty() && plain(code) == plain(i.code)) && course == i.course && sem == i.sem && type == i.type && year == (if (i.note == true) 0 else i.year) && unit.equals(i.unit, true)
+        there.find { it.note == i.note && same(it.subject, it.code, it.course, it.sem, it.type, it.year, it.unit) }?.let { return "${it.by} already shared this one" }
+        items.takeWhile { it !== i }.find { it.note == i.note && it.missing().isEmpty() && same(it.subject, it.code, it.course, it.sem, it.type, it.year, it.unit) }?.let { return "Same details as ${it.leaves[0].path.substringAfterLast('/')}" }
         return ""
     }
 
@@ -239,7 +241,7 @@ class Work(private val temp: File) {
 
     private fun Item.copy(from: Item) {
         mine += from.mine
-        note = from.note; subject = from.subject; code = from.code; course = from.course; sem = from.sem; type = from.type; year = from.year
+        note = from.note; subject = from.subject; code = from.code; course = from.course; sem = from.sem; type = from.type; year = from.year; unit = from.unit
     }
 
     @Synchronized fun drop(gone: Set<Int>) {

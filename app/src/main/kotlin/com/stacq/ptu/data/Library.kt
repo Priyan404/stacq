@@ -35,7 +35,7 @@ private fun DocumentSnapshot.paper(): Paper? = try {
         getString("type")!!, getLong("year")!!.toInt(), getLong("size")!!, getString("uid")!!, getString("by")!!,
         // Null for a moment on the phone that has just written it.
         (getTimestamp("at") ?: Timestamp.now()).toDate().time,
-        getBoolean("hidden") == true || (getLong("flags") ?: 0) >= DOUBTS,
+        getBoolean("hidden") == true || (getLong("flags") ?: 0) >= DOUBTS, getString("unit").orEmpty(),
     )
 } catch (_: NullPointerException) {
     null
@@ -288,7 +288,7 @@ class Library(private val uid: String, private val course: String, private val k
 
     private fun paper(o: JSONObject) = Paper(
         o.getString("id"), o.getBoolean("note"), o.getString("subject"), o.getString("code"), o.getString("course"), o.getInt("sem"),
-        o.getString("type"), o.getInt("year"), o.getLong("size"), o.getString("uid"), o.getString("by"), o.getLong("at"),
+        o.getString("type"), o.getInt("year"), o.getLong("size"), o.getString("uid"), o.getString("by"), o.getLong("at"), unit = o.optString("unit"),
     )
 
     /** Someone took this down since the list was fetched. */

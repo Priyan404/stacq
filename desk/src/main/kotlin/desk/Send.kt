@@ -148,10 +148,10 @@ class Sender(private val work: Work) {
         val at = "${Place.files}/f/${who.uid}/$id"
         put(file, at, "application/pdf")
         i.thumb?.let { t -> try { put(t, "${Place.files}/t/${who.uid}/$id", "image/jpeg") } catch (e: Say) { println("  picture: ${e.message}") } }
-        val p = Paper(id, note, i.subject.trim().replace(Regex("\\s+"), " ").take(60), i.code, i.course, i.sem, i.type, if (note) 0 else i.year, file.length(), who.uid, who.name, System.currentTimeMillis())
+        val p = Paper(id, note, i.subject.trim().replace(Regex("\\s+"), " ").take(60), i.code, i.course, i.sem, i.type, if (note) 0 else i.year, file.length(), who.uid, who.name, System.currentTimeMillis(), unit = if (note) i.unit else "")
         try {
             data("commit", doc("papers/$id", JSONObject().put("note", JSONObject().put("booleanValue", p.note)).put("subject", text(p.subject)).put("code", text(p.code)).put("course", text(p.course))
-                .put("sem", number(p.sem.toLong())).put("type", text(p.type)).put("year", number(p.year.toLong())).put("size", number(p.size)).put("uid", text(p.uid)).put("by", text(p.by))))
+                .put("sem", number(p.sem.toLong())).put("type", text(p.type)).put("year", number(p.year.toLong())).put("size", number(p.size)).put("uid", text(p.uid)).put("by", text(p.by)).put("unit", text(p.unit))))
         } catch (e: Exception) {
             // Do not leave a file nobody can find.
             try { ask("DELETE", at, "text/plain", HttpRequest.BodyPublishers.noBody()) } catch (_: IOException) {}
@@ -172,7 +172,7 @@ class Sender(private val work: Work) {
                 fun s(k: String) = f.getJSONObject(k).getString("stringValue")
                 fun n(k: String) = f.getJSONObject(k).get("integerValue").toString().toLong()
                 Paper(d.getString("name").substringAfterLast('/'), f.getJSONObject("note").getBoolean("booleanValue"), s("subject"), s("code"), s("course"), n("sem").toInt(), s("type"), n("year").toInt(), n("size"), s("uid"), s("by"),
-                    Instant.parse(f.getJSONObject("at").getString("timestampValue")).toEpochMilli())
+                    Instant.parse(f.getJSONObject("at").getString("timestampValue")).toEpochMilli(), unit = f.optJSONObject("unit")?.optString("stringValue").orEmpty())
             } catch (_: org.json.JSONException) { null }
         }
         val subjects = JSONArray(data("batchGet", JSONObject().put("documents", JSONArray(courses.map { "$root/subjects/$it" }))))

@@ -1,2 +1,3 @@
 try.mjs
 config.example.js
+.env*

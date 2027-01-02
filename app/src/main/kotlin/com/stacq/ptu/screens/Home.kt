@@ -26,7 +26,9 @@ import com.stacq.ptu.data.Subject
 import com.stacq.ptu.data.Eyes
 import com.stacq.ptu.data.everySubject
 import com.stacq.ptu.data.orderly
+import com.stacq.ptu.data.mixed
 import com.stacq.ptu.data.rank
+import com.stacq.ptu.data.together
 import com.stacq.ptu.data.Asked
 import com.stacq.ptu.data.EVERYONE
 import com.stacq.ptu.ui.Toast
@@ -310,7 +312,7 @@ private fun Inside(state: StacqState) {
     val finds = holds.mapIndexed { i, list ->
         remember(list, filters[i], asked[i]) {
             val words = asked[i].lowercase().split(' ').filter { it.isNotBlank() }
-            list?.filter { filters[i].fits(it) && it.matches(words) }?.let { if (words.isEmpty() && filters[i].count == 0) it else it.sortedWith(orderly(state.course)) }
+            list?.filter { filters[i].fits(it) && it.matches(words) }?.let { if (words.isNotEmpty() || filters[i].count > 0) it.sortedWith(orderly(state.course)) else if (i == 2) together(it) else it }
         }
     }
     fun sifted(i: Int) = when {
@@ -597,8 +599,8 @@ private fun Front(
         }
     }
     val waiting = all == null && !late
-    val papers = all.orEmpty().filter { !it.note }
-    val notes = all.orEmpty().filter { it.note }
+    val papers = remember(all) { mixed(all.orEmpty().filter { !it.note }) }
+    val notes = remember(all) { mixed(all.orEmpty().filter { it.note }) }
     val tall = (118 + 40 * LocalDensity.current.fontScale).dp
     val asking = rememberAsking(state, library, sem)
     val topics = remember(asking.subjects, asking.groups) { askers(asking.subjects.orEmpty(), asking.groups) }

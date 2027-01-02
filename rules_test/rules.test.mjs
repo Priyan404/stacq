@@ -91,8 +91,8 @@ test('the owner corrects details, and nothing else', async () => {
   await seed('papers/' + ID, paper({ at }));
   const mine = doc(db('a'), 'papers/' + ID);
   await assertSucceeds(updateDoc(mine, { subject: 'Physics', code: 'PH1', course: 'All', sem: 1, type: 'CAT', year: 2024 }));
-  await assertSucceeds(updateDoc(mine, { note: true, year: 0, type: 'Notes' }));
-  for (const bad of [{ uid: 'b' }, { size: 5 }, { at: serverTimestamp() }, { by: 'Principal' }, { year: 2025 }, { subject: '' }, { sem: 9 }, { extra: 1 }]) await assertFails(updateDoc(mine, bad));
+  await assertSucceeds(updateDoc(mine, { note: true, year: 0, type: 'Notes', unit: 'Unit 4, Complex functions' }));
+  for (const bad of [{ uid: 'b' }, { size: 5 }, { at: serverTimestamp() }, { by: 'Principal' }, { year: 2025 }, { subject: '' }, { sem: 9 }, { unit: 4 }, { unit: 'x'.repeat(61) }, { extra: 1 }]) await assertFails(updateDoc(mine, bad));
   await assertFails(updateDoc(doc(db('b'), 'papers/' + ID), { subject: 'Other' }));
   await assertFails(updateDoc(doc(db('a', 'a@ptuniv.edu.in', false), 'papers/' + ID), { subject: 'Other' }));
   // A new name reaches older shares.
@@ -108,7 +108,7 @@ test('only the owner removes a listing', async () => {
 
 test('saved lists are private', async () => {
   const at = Timestamp.now();
-  await assertSucceeds(setDoc(doc(db('b'), 'users/b/saved/' + ID), paper({ at })));
+  await assertSucceeds(setDoc(doc(db('b'), 'users/b/saved/' + ID), paper({ at, unit: 'Unit 1' })));
   await assertSucceeds(getDocs(collection(db('b'), 'users/b/saved')));
   await assertFails(getDocs(collection(db('a'), 'users/b/saved')));
   await assertFails(setDoc(doc(db('a'), 'users/b/saved/' + ID), paper({ at })));

@@ -38,16 +38,16 @@ service cloud.firestore {
       }
     }
 
-    function listing(d) { return d.keys().hasOnly(['note', 'subject', 'code', 'course', 'sem', 'type', 'year', 'size', 'uid', 'by', 'at']) && details(d); }
+    function listing(d) { return d.keys().hasOnly(['note', 'subject', 'code', 'course', 'sem', 'type', 'year', 'size', 'uid', 'by', 'at', 'unit']) && details(d); }
     // Once shared it may also carry how many students reported it, and whether it was hidden.
     function shared(d) {
-      return d.keys().hasOnly(['note', 'subject', 'code', 'course', 'sem', 'type', 'year', 'size', 'uid', 'by', 'at', 'flags', 'hidden'])
+      return d.keys().hasOnly(['note', 'subject', 'code', 'course', 'sem', 'type', 'year', 'size', 'uid', 'by', 'at', 'unit', 'flags', 'hidden'])
         && d.get('flags', 0) is int && d.get('hidden', false) is bool && details(d);
     }
     function details(d) {
       return d.keys().hasAll(['note', 'subject', 'code', 'course', 'sem', 'type', 'year', 'size', 'uid', 'by', 'at'])
         && d.note is bool && words(d.subject, 1, 60) && words(d.code, 0, 12) && words(d.course, 2, 60) && sem(d.sem)
-        && words(d.type, 1, 30) && d.year is int && (d.note ? d.year == 0 : d.year >= 1990 && d.year <= 2100)
+        && words(d.type, 1, 30) && words(d.get('unit', ''), 0, 60) && d.year is int && (d.note ? d.year == 0 : d.year >= 1990 && d.year <= 2100)
         && d.size is int && d.size > 0 && d.size <= 25000000
         && words(d.uid, 1, 128) && words(d.by, 1, 100);
     }
@@ -64,13 +64,13 @@ service cloud.firestore {
       // The owner may correct the details, but not swap the owner, the date or the file.
       allow update: if student() && !blocked() && resource.data.uid == me() && shared(request.resource.data)
         && request.resource.data.by == signature()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['note', 'subject', 'code', 'course', 'sem', 'type', 'year', 'by']);
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['note', 'subject', 'code', 'course', 'sem', 'type', 'year', 'unit', 'by']);
       // A report counts once for each student, and only together with the report itself.
       allow update: if student() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['flags'])
         && request.resource.data.flags == resource.data.get('flags', 0) + 1
         && !exists(/databases/$(db)/documents/reports/$(id + '_' + me())) && existsAfter(/databases/$(db)/documents/reports/$(id + '_' + me()));
       allow update: if boss() && shared(request.resource.data)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['note', 'subject', 'code', 'course', 'sem', 'type', 'year', 'flags', 'hidden']);
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['note', 'subject', 'code', 'course', 'sem', 'type', 'year', 'unit', 'flags', 'hidden']);
       allow delete: if student() && resource.data.uid == me();
       // Nothing is taken down without a line in the log.
       allow delete: if boss() && existsAfter(/databases/$(db)/documents/log/$(id));

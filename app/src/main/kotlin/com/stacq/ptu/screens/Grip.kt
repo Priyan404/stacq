@@ -32,6 +32,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
@@ -40,67 +42,78 @@ import com.stacq.ptu.glass.overPaper
 import com.stacq.ptu.ui.Label
 import com.stacq.ptu.ui.Theme
 import com.stacq.ptu.ui.fades
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** From this many pages on, a file is a book and gets a [Grip]. */
-const val BOOK = 15
-
 private val HIGH = 44.dp
 
-/** How far down a list of [count] pages is, 0 to 1. */
-private fun LazyListState.way(count: Int): Float {
-    if (!canScrollForward) return 1f
-    val size = layoutInfo.visibleItemsInfo.find { it.index == firstVisibleItemIndex }?.size ?: 0
-    return ((firstVisibleItemIndex + if (size > 0) firstVisibleItemScrollOffset.toFloat() / size else 0f) / (count - 1)).coerceIn(0f, 1f)
+/** Every page's height is known before it is drawn, so any place in the file is known to the pixel. */
+private class Way(shapes: List<Float>, width: Int, gap: Int, ends: Int, view: Int) {
+    private val tops = IntArray(shapes.size + 1).also { for (i in shapes.indices) it[i + 1] = it[i] + (width * shapes[i]).roundToInt() + gap }
+    /** How far it can be scrolled at all. */
+    val far = (tops.last() - gap + ends - view).coerceAtLeast(0)
+
+    fun at(list: LazyListState) = when {
+        far == 0 || !list.canScrollBackward -> 0f
+        !list.canScrollForward -> 1f
+        else -> ((tops[list.firstVisibleItemIndex.coerceIn(0, tops.size - 2)] + list.firstVisibleItemScrollOffset) / far.toFloat()).coerceIn(0f, 1f)
+    }
+
+    /** The page on top and how much of it is above the edge. */
+    fun place(at: Float): Pair<Int, Int> {
+        val y = (at.toDouble() * far).roundToInt()
+        val i = tops.binarySearch(y).let { if (it >= 0) it else -it - 2 }.coerceIn(0, tops.size - 2)
+        return i to y - tops[i]
+    }
 }
 
-/** The page number at the edge. It comes while the pages move, and pulling it goes through the whole book. */
+/** The page number at the edge, for any file of two pages or more. It comes while the pages move, and pulling it goes through the whole file. */
 @Composable
-fun BoxScope.Grip(list: LazyListState, count: Int, backdrop: Backdrop) {
+fun BoxScope.Grip(list: LazyListState, shapes: List<Float>, top: Dp, bottom: Dp, backdrop: Backdrop, pulls: (Boolean) -> Unit) {
+    val count = shapes.size
     var held by remember { mutableStateOf(false) }
     var at by remember { mutableFloatStateOf(0f) }
     var room by remember { mutableIntStateOf(0) }
-    var here by remember { mutableStateOf(false) }
+    // Seen for a moment when the file opens too, so everyone finds it.
+    var here by remember { mutableStateOf(true) }
     val seen = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val view by remember(list) { derivedStateOf { list.layoutInfo.viewportSize } }
+    val way = remember(shapes, view, top, bottom) { with(density) { Way(shapes, view.width - GAP.roundToPx() * 2, GAP.roundToPx(), top.roundToPx() + bottom.roundToPx(), view.height) } }
     val moving by remember(list) { derivedStateOf { held || list.isScrollInProgress } }
     LaunchedEffect(moving) {
         if (moving) {
             here = true
             seen.animateTo(1f, tween(180))
         } else if (here) {
+            if (seen.value < 1f) seen.animateTo(1f, tween(260))
             delay(1600)
             seen.animateTo(0f, tween(320))
             here = false
         }
     }
-    val page by remember(list, count) {
+    // Counted at a line that goes from the top of the screen to its bottom on the way, so a short file has all its numbers too.
+    val page by remember(list, way) {
         derivedStateOf {
             val l = list.layoutInfo
-            val middle = (l.viewportStartOffset + l.viewportEndOffset) / 2
-            when {
-                !list.canScrollForward -> count
-                !list.canScrollBackward -> 1
-                else -> (l.visibleItemsInfo.minByOrNull { maxOf(it.offset - middle, middle - it.offset - it.size, 0) }?.index ?: 0) + 1
-            }
+            val line = l.viewportStartOffset + ((l.viewportEndOffset - l.viewportStartOffset) * way.at(list)).roundToInt()
+            (l.visibleItemsInfo.minByOrNull { maxOf(it.offset - line, line - it.offset - it.size, 0) }?.index ?: 0) + 1
         }
     }
 
     Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().navigationBarsPadding().padding(top = 76.dp, bottom = 92.dp, end = 10.dp).fillMaxHeight().onSizeChanged { room = it.height }) {
-        if (!here) return@Box
+        if (!here || way.far == 0) return@Box
         GlassBar(
             backdrop,
-            Modifier.offset { IntOffset(0, ((if (held) at else list.way(count)) * (room - HIGH.roundToPx())).toInt().coerceAtLeast(0)) }.fades { alpha = seen.value }
-                .pointerInput(list, count) {
-                    fun go() = (at * (count - 1)).let { to ->
-                        val size = list.layoutInfo.visibleItemsInfo.firstOrNull()?.size ?: 0
-                        to.toInt() to ((to - to.toInt()) * size).toInt()
-                    }
+            Modifier.offset { IntOffset(0, ((if (held) at else way.at(list)) * (room - HIGH.roundToPx())).roundToInt().coerceAtLeast(0)) }.fades { alpha = seen.value }
+                .pointerInput(list, way) {
                     awaitEachGesture {
                         awaitFirstDown().consume()
-                        at = list.way(count)
+                        at = way.at(list)
                         held = true
+                        pulls(true)
                         var moved = false
                         try {
                             while (true) {
@@ -110,12 +123,13 @@ fun BoxScope.Grip(list: LazyListState, count: Int, backdrop: Backdrop) {
                                 if (by == 0f) continue
                                 moved = true
                                 at = (at + by / (room - size.height).coerceAtLeast(1)).coerceIn(0f, 1f)
-                                go().let { (i, down) -> list.requestScrollToItem(i, down) }
+                                way.place(at).let { (i, down) -> list.requestScrollToItem(i, down) }
                             }
                         } finally {
                             held = false
+                            pulls(false)
                             // A real scroll at the end, so the place is kept like after any other.
-                            if (moved) go().let { (i, down) -> scope.launch { list.scrollToItem(i, down) } }
+                            if (moved) way.place(at).let { (i, down) -> scope.launch { list.scrollToItem(i, down) } }
                         }
                     }
                 }.semantics(mergeDescendants = true) { contentDescription = "Page $page of $count" },
