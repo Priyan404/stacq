@@ -37,6 +37,7 @@ import com.stacq.ptu.data.Asked
 import com.stacq.ptu.data.Library
 import com.stacq.ptu.data.Repeat
 import com.stacq.ptu.data.Subject
+import com.stacq.ptu.data.official
 import com.stacq.ptu.data.repeats
 import com.stacq.ptu.data.semesters
 import com.stacq.ptu.data.subjects
@@ -64,7 +65,9 @@ fun rememberAsking(state: StacqState, library: Library, sem: Int): Asking {
             loaded = true
         }
     }
-    val subjects = remember(papers) { papers?.let { subjects(it) } }
+    val listed = state.office?.lists?.get(state.course).orEmpty()
+    // With the syllabus beside them, papers of an older curriculum come under the subject as it is called now.
+    val subjects = remember(papers, listed) { papers?.let { l -> subjects(l, official(state.course, listed).filter { it.first == sem }).filter { it.papers.isNotEmpty() } } }
     val had = papers?.count { bank?.of(it) != null } ?: 0
     // Comparing every question with every other takes a moment, so it is done out of the way.
     val groups by produceState(emptyMap<String, List<Repeat>>(), subjects, had) {
@@ -74,8 +77,10 @@ fun rememberAsking(state: StacqState, library: Library, sem: Int): Asking {
     return Asking(subjects, groups, papers == null && library.trouble == null || papers != null && had == 0 && !loaded, if (papers == null) library.trouble else if (had == 0) bank?.trouble else null)
 }
 
+/** Nothing to show on a page, and why. [trouble] is why it could not be fetched, if that is the reason. */
 @Composable
-fun Nothing(text: String) = Label(text, Theme.type.body, Theme.colors.muted, Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(top = 70.dp), TextAlign.Center)
+fun Nothing(head: String, hint: String, sign: ImageVector, trouble: String? = null) =
+    Vacant(if (trouble != null) "Can't connect right now" else head, trouble ?: hint, if (trouble != null) Icons.waves else sign, Modifier.padding(top = 30.dp))
 
 fun Asked.where() = "${paper.detail}, Q ${q.n}" + if (q.marks > 0) ", ${q.marks} marks" else ""
 
@@ -85,7 +90,7 @@ private class Card(val subject: Subject, val line: String)
 /** Subjects of a semester. A chosen one glides to the top and opens; it is one page all along. */
 @Composable
 private fun Deck(
-    title: String, state: StacqState, sem: Int, onSem: (Int) -> Unit, asking: Asking, cards: List<Card>, empty: String, front: Boolean, close: () -> Unit, inside: @Composable (Subject) -> Unit,
+    title: String, state: StacqState, sem: Int, onSem: (Int) -> Unit, asking: Asking, cards: List<Card>, empty: Pair<String, String>, front: Boolean, close: () -> Unit, inside: @Composable (Subject) -> Unit,
 ) {
     val c = Theme.colors
     var picked by remember { mutableStateOf<String?>(null) }
@@ -101,7 +106,7 @@ private fun Deck(
                 Spacer(Modifier.height(14.dp))
                 if (cards.isEmpty()) {
                     if (asking.waiting) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { repeat(3) { Box(Modifier.fillMaxWidth().height(76.dp).pulse(RoundedRectangle(26.dp))) } }
-                    else Nothing(asking.trouble ?: empty)
+                    else Nothing(empty.first, empty.second, Icons.repeated, asking.trouble)
                 }
             }
         }
@@ -137,7 +142,7 @@ fun Repeated(state: StacqState, library: Library, startSem: Int, front: Boolean,
         val often = groups.count { it.times > 1 }
         if (papers < 2 || often == 0) null else Card(s, "${plural(often, "repeated question")} in $papers papers")
     }
-    Deck("Repeated questions", state, sem, { sem = it }, asking, cards, "Nothing for semester $sem yet. A subject shows here once two of its papers ask the same question.", front, close) { s ->
+    Deck("Repeated questions", state, sem, { sem = it }, asking, cards, "Nothing for semester $sem yet" to "A subject shows here once two of its papers ask the same question.", front, close) { s ->
         Repeats(asking.groups[s.key].orEmpty().filter { it.times > 1 }, openAt)
     }
 }
@@ -153,7 +158,7 @@ fun Asks(state: StacqState, library: Library, sem: Int, key: String, name: Strin
     GlassPage(name, Icons.back, "Back", close) {
         if (all.isEmpty()) {
             if (asking.waiting) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { repeat(3) { Box(Modifier.fillMaxWidth().height(96.dp).pulse(RoundedRectangle(26.dp))) } }
-            else Nothing(asking.trouble ?: "No questions here yet.")
+            else Nothing("No questions here yet", "They show here once a paper of this subject has been read.", Icons.repeated, asking.trouble)
         }
         Repeats(often, openAt)
         if (once.isNotEmpty()) {
@@ -262,9 +267,9 @@ fun Find(state: StacqState, library: Library, startSem: Int, front: Boolean, ope
         Spacer(Modifier.height(16.dp))
         when {
             all.isEmpty() && asking.waiting -> repeat(3) { Box(Modifier.padding(bottom = 10.dp).fillMaxWidth().height(84.dp).pulse(RoundedRectangle(26.dp))) }
-            all.isEmpty() -> Nothing(asking.trouble ?: "No question papers that can be read in this semester yet.")
-            words.sumOf { it.length } < 2 -> Nothing("Searches ${plural(all.size, "question")} from ${plural(all.distinctBy { it.paper.id }.size, "paper")}, also without internet.")
-            hits.isEmpty() -> Nothing("No question in semester $sem has “${typed.trim()}”.")
+            all.isEmpty() -> Nothing("Nothing to search yet", "Semester $sem has no question papers that can be read.", Icons.find, asking.trouble)
+            words.sumOf { it.length } < 2 -> Nothing(plural(all.size, "question"), "From ${plural(all.distinctBy { it.paper.id }.size, "paper")} of semester $sem. Searching works without internet too.", Icons.find)
+            hits.isEmpty() -> Nothing("Nothing for “${typed.trim()}”", "No question in semester $sem has it. Try another word or semester.", Icons.search)
             else -> {
                 val shown = hits.take(most)
                 for (s in asking.subjects.orEmpty()) {

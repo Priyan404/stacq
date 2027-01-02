@@ -36,7 +36,7 @@ data class Paper(
     private val parts by lazy {
         // Also as students say it: "os", "dbms".
         val short = initials(subject) + " " + initials(subject.replace("atabase", "ata base"))
-        "$subject $short $code $unit $type $year $by $course ${brief(course)} sem $sem semester $sem ${if (note) "notes study material" else "question paper"}".lowercase().split(' ', '-', '(', ',')
+        "$subject $short ${kin(subject, course).joinToString(" ") { "${it.name} ${initials(it.name)} ${it.code}" }} $code $unit $type $year $by $course ${brief(course)} sem $sem semester $sem ${if (note) "notes study material" else "question paper"}".lowercase().split(' ', '-', '(', ',')
     }
     /** From the start of a word, so "cat" does not find "communication". */
     fun matches(words: List<String>): Boolean = words.all { w -> parts.any { it.startsWith(w) } }

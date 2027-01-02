@@ -24,8 +24,15 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/** What is on the screen: the first and last page, which way they go and how. */
-internal data class Look(val first: Int, val last: Int, val down: Boolean, val moving: Boolean, val pulled: Boolean)
+/** What is on the screen: the first and last page, which way they go and how. [peek] is the page looked at in the strip of small ones, -1 while that is shut. */
+internal data class Look(val first: Int, val last: Int, val down: Boolean, val moving: Boolean, val pulled: Boolean, val peek: Int = -1)
+
+/** How finely a page is drawn. */
+private enum class Grain { Tiny, Small, Sharp }
+
+/** The width of a tiny page in pixels, and how many of them are kept. */
+private const val TINY = 176
+private const val KEEP = 240
 
 /**
  * The pages of a file, drawn by Android's PDF reader, which allows one open page at a time.
@@ -42,6 +49,10 @@ internal class Pages private constructor(private var pdf: PdfRenderer, start: In
     var shapes: List<Float> by mutableStateOf(emptyList()); private set
     val sharp = mutableStateMapOf<Int, ImageBitmap>()
     val small = mutableStateMapOf<Int, ImageBitmap>()
+    /** For the strip of small pages. */
+    val tiny = mutableStateMapOf<Int, ImageBitmap>()
+    /** All of the file is here, so any page can be drawn without waiting for the internet. */
+    private var whole by mutableStateOf(false)
     /** True once there is a page to see. */
     var begun by mutableStateOf(false); private set
 
@@ -55,7 +66,7 @@ internal class Pages private constructor(private var pdf: PdfRenderer, start: In
     }
 
     companion object {
-        fun of(file: File, start: Int) = of(PdfRenderer(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)), start)
+        fun of(file: File, start: Int) = of(PdfRenderer(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)), start).also { it.whole = true }
 
         private fun of(pdf: PdfRenderer, start: Int) = try { Pages(pdf, start) } catch (e: Exception) { pdf.close(); throw e }
 
@@ -72,6 +83,7 @@ internal class Pages private constructor(private var pdf: PdfRenderer, start: In
             pdf = next
             bad.clear()
         }
+        whole = true
         measure()
     }
 
@@ -90,23 +102,34 @@ internal class Pages private constructor(private var pdf: PdfRenderer, start: In
     suspend fun follow(width: Int, look: () -> Look) {
         while (true) {
             val l = look()
+            val all = whole
             val job = next(l)
             if (job == null) {
-                snapshotFlow(look).first { it != l }
+                snapshotFlow { look() to whole }.first { it != l to all }
                 continue
             }
             // Out of sight and not next: let go, a sharp page is large.
             sharp.keys.filter { it < l.first - 1 || it > l.last + 1 }.forEach { sharp -= it }
             small.keys.filter { it < l.first - 9 || it > l.last + 9 }.forEach { small -= it }
+            if (tiny.size > KEEP) (if (l.peek >= 0) l.peek else l.first).let { at -> tiny.keys.maxByOrNull { abs(it - at) } }?.let { tiny -= it }
             draw(job.first, width, job.second)
         }
     }
 
     /** The first one to be seen, drawn while the page is still growing out of its card. */
-    suspend fun begin(i: Int, width: Int) { if (count > 0) draw(i.coerceIn(0, count - 1), width, true) }
+    suspend fun begin(i: Int, width: Int) { if (count > 0) draw(i.coerceIn(0, count - 1), width, Grain.Sharp) }
 
-    /** The page to draw now, and whether sharp. */
-    private fun next(l: Look): Pair<Int, Boolean>? {
+    /** The nearest pages to [at] first, so those looked at in the strip come before the others. */
+    private fun little(at: Int, far: Int): Pair<Int, Grain>? =
+        if (!whole) null else (0..far).asSequence().flatMap { sequenceOf(at + it, at - it) }.firstOrNull { it in 0 until count && it !in bad && it !in tiny }?.let { it to Grain.Tiny }
+
+    /** The page to draw now, and how. */
+    private fun next(l: Look): Pair<Int, Grain>? {
+        if (l.peek >= 0) little(l.peek, 9)?.let { return it }
+        return near(l)?.let { (i, fine) -> i to if (fine) Grain.Sharp else Grain.Small } ?: if (l.moving || l.pulled) null else little(l.first, KEEP / 2)
+    }
+
+    private fun near(l: Look): Pair<Int, Boolean>? {
         fun lacks(i: Int, fine: Boolean) = i in 0 until count && i !in bad && i !in sharp && (fine || i !in small)
         val step = if (l.down) 1 else -1
         val seen = if (l.down) l.first..l.last else l.last downTo l.first
@@ -122,9 +145,10 @@ internal class Pages private constructor(private var pdf: PdfRenderer, start: In
         return (2..3).map { back - step * it }.firstOrNull { lacks(it, false) }?.let { it to false }
     }
 
-    private class Drawn(val shape: Float, val page: ImageBitmap, val little: ImageBitmap?)
+    private class Drawn(val shape: Float, val page: ImageBitmap?, val little: ImageBitmap?, val tiny: ImageBitmap?)
 
-    private suspend fun draw(i: Int, width: Int, fine: Boolean) {
+    private suspend fun draw(i: Int, width: Int, grain: Grain) {
+        val fine = grain == Grain.Sharp
         val done: Any? = withContext(Dispatchers.Default) {
             one.withLock {
                 if (closed) return@withLock null
@@ -133,12 +157,13 @@ internal class Pages private constructor(private var pdf: PdfRenderer, start: In
                 try {
                     pdf.openPage(i).use { page ->
                         val shape = page.height.toFloat() / page.width
-                        val w = if (fine) width else width / 4
+                        val w = if (fine) width else if (grain == Grain.Small) width / 4 else TINY
                         val b = Bitmap.createBitmap(w, (w * shape).toInt().coerceIn(1, 8000), Bitmap.Config.ARGB_8888)
                         b.eraseColor(android.graphics.Color.WHITE)
                         page.render(b, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                         val little = if (fine && i !in small) Bitmap.createScaledBitmap(b, width / 4, (b.height / 4).coerceAtLeast(1), true) else null
-                        Drawn(shape, ready(b), little?.let(::ready))
+                        val tiny = if (i in tiny) null else (if (grain == Grain.Tiny) b else Bitmap.createScaledBitmap(little ?: b, TINY, (TINY * shape).toInt().coerceIn(1, TINY * 8), true)).copy(Bitmap.Config.RGB_565, false)?.asImageBitmap()
+                        Drawn(shape, if (grain == Grain.Tiny) null else ready(b), little?.let(::ready), tiny)
                     }
                 } catch (e: IllegalStateException) {
                     Log.w("Stacq", "page $i: ${e.message}")
@@ -157,6 +182,8 @@ internal class Pages private constructor(private var pdf: PdfRenderer, start: In
             known[i] = true
             if (abs(shapes[i] - done.shape) > 0.001f) shapes = shapes.toMutableList().also { it[i] = done.shape }
         }
+        done.tiny?.let { tiny[i] = it }
+        if (done.page == null) return
         if (fine) sharp[i] = done.page else small[i] = done.page
         done.little?.let { small[i] = it }
         begun = true

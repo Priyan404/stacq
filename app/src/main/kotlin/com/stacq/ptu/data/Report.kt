@@ -25,8 +25,9 @@ class Term(val sem: Int, val years: List<Int>, val subjects: List<Subject>, priv
     val share get() = if (all == 0) 0f else have.toFloat() / all
 }
 
-fun terms(course: String, papers: List<Paper>, listed: List<Triple<Int, String, String>>): List<Term> {
-    val every = subjects(papers.filter { !it.note }, official(course, listed))
+/** [more] are subjects outside the syllabus to have in it all the same, such as electives somebody asked for. */
+fun terms(course: String, papers: List<Paper>, listed: List<Triple<Int, String, String>>, more: List<Triple<Int, String, String>> = emptyList()): List<Term> {
+    val every = subjects(papers.filter { !it.note }, official(course, listed).let { l -> l + more.filter { m -> l.none { it.first == m.first && root(it.third, course) == root(m.third, course) } } })
     return (1..semesters(course)).map { sem ->
         val here = every.filter { it.sem == sem }
         val years = examYears(sem, here.flatMap { it.papers })
@@ -88,16 +89,18 @@ suspend fun drawReport(context: Context, course: String, papers: List<Paper>, te
     }
 
     val month = Calendar.getInstance().apply { set(Calendar.DAY_OF_MONTH, 1); set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0) }.timeInMillis
-    val asked = papers.filter { !it.note }
+    // One that stands in two semesters is still one paper.
+    val each = papers.distinctBy { it.id }
+    val asked = each.filter { !it.note }
     val all = terms.sumOf { it.all }
     val have = terms.sumOf { it.have }
     page.canvas.drawText(fit(course, hero, right - left), left, y, hero)
     y += 18f
     page.canvas.drawText("Question papers and study materials on Stacq, ${DateFormat.getDateInstance(DateFormat.LONG).format(Date())}", left, y, small)
     y += 24f
-    figures(listOf("${asked.size}" to "question papers", "${papers.size - asked.size}" to "study materials", "${terms.sumOf { it.subjects.size }}" to "subjects", (if (all == 0) "0%" else "${have * 100 / all}%") to "of the last five exams"))
+    figures(listOf("${asked.size}" to "question papers", "${each.size - asked.size}" to "study materials", "${terms.sumOf { it.subjects.size }}" to "subjects", (if (all == 0) "0%" else "${have * 100 / all}%") to "of the last five exams"))
     figures(
-        listOf("${papers.count { it.at >= month }}" to "shared this month", "${papers.distinctBy { it.uid }.size}" to "students have shared") +
+        listOf("${each.count { it.at >= month }}" to "shared this month", "${papers.distinctBy { it.uid }.size}" to "students have shared") +
             if (usage == null) emptyList() else listOf("${usage.students}" to "active students this month", "${usage.opens}" to "papers opened this month"),
     )
 
@@ -131,7 +134,7 @@ suspend fun drawReport(context: Context, course: String, papers: List<Paper>, te
     val missing = wants.groupBy { Triple(it.sem, it.key, it.year) }.mapNotNull { (k, w) ->
         val t = terms.find { it.sem == k.first }
         val s = t?.subjects?.find { it.key == k.second }
-        if (s == null || t.papers(s, k.third).isNotEmpty()) null else "${s.name}, ${k.third}" to w.size
+        if (s == null || k.third > 0 && t.papers(s, k.third).isNotEmpty()) null else "${s.name}, ${if (k.third > 0) k.third else "study material"}" to w.size
     }.sortedByDescending { it.second }.take(12)
     fun table(name: String, rows: List<Pair<String, String>>) {
         if (rows.isEmpty()) return

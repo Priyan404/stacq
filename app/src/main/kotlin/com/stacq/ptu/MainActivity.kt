@@ -46,8 +46,13 @@ class MainActivity : ComponentActivity() {
         take(intent)
     }
 
-    /** Files shared into Stacq from WhatsApp, Files or any other app. */
+    /** Links to a paper, and files shared into Stacq from WhatsApp, Files or any other app. */
     private fun take(intent: Intent) {
+        if (intent.action == Intent.ACTION_VIEW) {
+            // Anybody can write such a link, so nothing but the id of a paper is taken from it.
+            intent.data?.let { Regex("^/?(?:p/)?([A-Za-z0-9]{20})/?$").find(it.path.orEmpty())?.groupValues?.get(1) }?.let { kept?.link = it }
+            return
+        }
         val all = when (intent.action) {
             Intent.ACTION_SEND -> listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
             Intent.ACTION_SEND_MULTIPLE -> IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()

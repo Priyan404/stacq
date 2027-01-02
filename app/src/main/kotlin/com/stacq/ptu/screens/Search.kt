@@ -1,5 +1,14 @@
 package com.stacq.ptu.screens
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Column
+import com.stacq.ptu.data.brief
+import com.stacq.ptu.data.Library
+import com.stacq.ptu.StacqState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -32,12 +41,13 @@ import com.stacq.ptu.ui.*
 /** The search button widens into the field while the page settles in under it. [ranked] is everything, most related first. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun Search(ranked: List<Paper>, open: (Paper) -> Unit, close: () -> Unit) {
+fun Search(state: StacqState, library: Library, ranked: List<Paper>, open: (Paper) -> Unit, said: (String) -> Unit, close: () -> Unit) {
     val c = Theme.colors
     var text by rememberSaveable { mutableStateOf("") }
     val focus = remember { FocusRequester() }
     val keys = LocalSoftwareKeyboardController.current
     val wide = remember { Animatable(0f) }
+    var missed by remember { mutableStateOf<Missed?>(null) }
     val back = rememberLayerBackdrop()
     val grid = rememberLazyGridState()
     LaunchedEffect(Unit) {
@@ -58,7 +68,7 @@ fun Search(ranked: List<Paper>, open: (Paper) -> Unit, close: () -> Unit) {
             }) {
                 if (words.isEmpty()) Column(Modifier.padding(start = 16.dp, end = 16.dp, top = top + 84.dp)) {
                     val subjects = remember(ranked) { ranked.map { it.subject }.distinct().take(12) }
-                    if (subjects.isEmpty()) Label("Nothing here yet.", Theme.type.body, c.muted, Modifier.padding(horizontal = 4.dp))
+                    if (subjects.isEmpty()) Vacant("Nothing here yet", "Papers and notes show here as students share them.", modifier = Modifier.padding(top = 30.dp))
                     else {
                         Label("For you", Theme.type.title, modifier = Modifier.padding(start = 4.dp, bottom = 14.dp))
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -66,7 +76,9 @@ fun Search(ranked: List<Paper>, open: (Paper) -> Unit, close: () -> Unit) {
                         }
                     }
                 }
-                else if (hits.isEmpty()) Label("Nothing matches in any course yet.", Theme.type.body, c.muted, Modifier.padding(start = 20.dp, end = 20.dp, top = top + 88.dp))
+                else if (hits.isEmpty()) Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(top = top + 92.dp, bottom = 24.dp)) {
+                    Lost(text, false, brief(state.course), away = missed != null) { missed = it }
+                }
                 else Cards(hits, grid, PaddingValues(start = 24.dp, end = 24.dp, top = top + 78.dp, bottom = 40.dp), Modifier.imePadding(), { "Sem ${it.sem}, ${it.by}" }) { keys?.hide(); open(it) }
             }
             TopFade()
@@ -85,6 +97,11 @@ fun Search(ranked: List<Paper>, open: (Paper) -> Unit, close: () -> Unit) {
                     if (wide.value > 0.5f) Box(Modifier.size(48.dp).clip(Capsule()).press { keys?.hide(); close() }.semantics { contentDescription = "Close search" }, Alignment.Center) { Icon(Icons.close, c.ink, 18.dp) }
                 }
             }
+        }
+        Asker(missed, state, library, back, { missed = null }) {
+            missed = null
+            close()
+            said(it)
         }
     }
 }

@@ -6,7 +6,12 @@
 //   GET, PUT /t/{uid}/{id} the same, for the small picture of its first page
 //   GET    /list           every paper, as one shared list (shelf.js)
 //   POST   /list?ids=a,b   these changed, look at them again
+//   POST   /opened?ids=a,b this student read these papers; each counts once
+//   GET    /opened         how many students read what the one asking has shared
+// And without a sign-in:
+//   GET    /p/{id}         the page behind a shared link, for phones without the app (page.js)
 // The newest app lies beside this as plain files: /Stacq.apk and /stacq.json.
+import { page, proof } from './page.js';
 export { Shelf } from './shelf.js';
 
 const KINDS = {
@@ -47,6 +52,35 @@ const passed = (r, kind, from) => {
   for (const h of ['Content-Length', 'Content-Range']) if (r.headers.get(h)) headers[h] = r.headers.get(h);
   return new Response(r.body, { status: r.status, headers });
 };
+
+/** The page of a shared link. Which paper it is comes from the shared list; the paper itself stays behind the sign-in. */
+async function link(request, env, id) {
+  const { origin } = new URL(request.url);
+  const [about, app] = await Promise.all([
+    id && env.SHELF ? shelf(env, '/about?id=' + id, '').then((r) => (r.ok ? r.json() : null)).catch(() => null) : null,
+    env.ASSETS ? env.ASSETS.fetch(new Request(origin + '/stacq.json')).then((r) => (r.ok ? r.json() : null)).catch(() => null) : null,
+  ]);
+  return page(origin, id, about, app, request.headers.get('User-Agent') ?? '');
+}
+
+/** Counts a student who read a paper, or tells an uploader how many did. */
+async function opened(request, env) {
+  const who = await claims(request.headers.get('Authorization'), env);
+  if (!who) return reply(401, 'Sign in with a college account');
+  if (!env.SHELF) return reply(503, 'Not counted now');
+  const me = encodeURIComponent(who.sub);
+  try {
+    if (request.method === 'GET') return await shelf(env, '/readers?who=' + me, '');
+    if (request.method !== 'POST') return reply(405, 'Not allowed');
+    const ids = [...new Set((new URL(request.url).searchParams.get('ids') ?? '').split(','))];
+    if (ids.length > 50 || !ids.every((x) => /^[A-Za-z0-9]{20}$/.test(x))) return reply(400, 'Which papers?');
+    if (env.UPLOADS && !(await env.UPLOADS.limit({ key: `${who.sub}:opened` })).success) return reply(429, 'Slow down');
+    return await shelf(env, `/opened?who=${me}&ids=${ids.join()}`, '');
+  } catch (e) {
+    console.error('opened', e.message);
+    return reply(503, 'Not counted now');
+  }
+}
 
 const shelf = (env, path, pass) => env.SHELF.get(env.SHELF.idFromName('papers'), { locationHint: 'apac' }).fetch('https://shelf' + path, { headers: { Authorization: pass } });
 
@@ -94,9 +128,14 @@ async function listing(request, env) {
 }
 
 async function answer(request, env, ctx) {
-  if (new URL(request.url).pathname === '/health') return health(env);
-  if (new URL(request.url).pathname === '/list') return listing(request, env);
-  const path = new URL(request.url).pathname.match(/^\/([ft])\/([A-Za-z0-9]{1,128})\/([A-Za-z0-9]{20})$/);
+  const at = new URL(request.url).pathname;
+  if (at === '/health') return health(env);
+  if (at === '/list') return listing(request, env);
+  if (at === '/opened') return opened(request, env);
+  if (at === '/.well-known/assetlinks.json') return proof();
+  const shared = at.match(/^\/(?:p\/([A-Za-z0-9]{20})\/?)?$/);
+  if (shared && (request.method === 'GET' || request.method === 'HEAD')) return link(request, env, shared[1] ?? '');
+  const path = at.match(/^\/([ft])\/([A-Za-z0-9]{1,128})\/([A-Za-z0-9]{20})$/);
   if (!path) return reply(404, 'Not found');
   const [, name, uid, id] = path;
   const kind = KINDS[name];

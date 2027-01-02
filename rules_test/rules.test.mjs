@@ -182,6 +182,8 @@ test('a student asks once for a missing paper', async () => {
   const w = { course: 'Civil', key: 'MA1', subject: 'Maths', sem: 3, year: 2024, uid: 'a', at: serverTimestamp() };
   await assertSucceeds(setDoc(doc(db('a'), 'wants/a_3_2024_MA1'), w));
   await assertSucceeds(getDocs(query(collection(db('b'), 'wants'), where('course', '==', 'Civil'))));
+  await assertSucceeds(setDoc(doc(db('a'), 'wants/a_3_0_MA1'), { ...w, year: 0 }));
+  await assertFails(setDoc(doc(db('a'), 'wants/a_3_12_MA1'), { ...w, year: 12 }));
   await assertFails(setDoc(doc(db('a'), 'wants/a_3_2024_MA1x'), w));
   await assertFails(setDoc(doc(db('b'), 'wants/b_3_2024_MA1'), w));
   await assertFails(setDoc(doc(db('a'), 'wants/a_9_2024_MA1'), { ...w, sem: 9 }));

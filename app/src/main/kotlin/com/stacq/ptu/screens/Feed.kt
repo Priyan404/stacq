@@ -1,5 +1,6 @@
 package com.stacq.ptu.screens
 
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.animation.core.animateFloatAsState
@@ -56,7 +57,7 @@ fun Heading(s: Subject, own: String, modifier: Modifier = Modifier) = Column(mod
 
 /** Everything anyone has shared, most related to this student first. Papers stand two to a row. */
 @Composable
-fun Feed(list: List<Paper>?, late: String?, state: LazyGridState, two: Boolean, sifted: String?, padding: PaddingValues, open: (Paper) -> Unit, empty: @Composable () -> Unit) {
+fun Feed(list: List<Paper>?, late: String?, state: LazyGridState, two: Boolean, sifted: (@Composable () -> Unit)?, padding: PaddingValues, open: (Paper) -> Unit, empty: @Composable () -> Unit) {
     // Large text needs the whole width.
     val least = if (two) (150 * LocalDensity.current.fontScale.coerceAtLeast(1f)).dp else 300.dp
     val side = if (two) 16.dp else 24.dp
@@ -67,9 +68,9 @@ fun Feed(list: List<Paper>?, late: String?, state: LazyGridState, two: Boolean, 
         horizontalArrangement = Arrangement.spacedBy(gap), verticalArrangement = Arrangement.spacedBy(gap),
     ) {
         when {
-            list == null && late != null -> item(span = whole) { Label(late, Theme.type.body, Theme.colors.muted, Modifier.padding(horizontal = 4.dp)) }
+            list == null && late != null -> item(span = whole) { Vacant("Can't connect right now", late, Icons.waves, Modifier.padding(top = 30.dp)) }
             list == null -> items(6) { Box(Modifier.fillMaxWidth().height(if (two) 176.dp else 136.dp).pulse(RoundedRectangle(27.dp))) }
-            list.isEmpty() && sifted != null -> item(span = whole) { Label(sifted, Theme.type.body, Theme.colors.muted, Modifier.padding(horizontal = 4.dp)) }
+            list.isEmpty() && sifted != null -> item(span = whole) { sifted() }
             list.isEmpty() -> item(span = whole) { empty() }
             two -> items(list, { it.id }) { p -> HalfCard(p, Modifier.animateItem()) { open(p) } }
             else -> cards(list, { "Sem ${it.sem}, ${it.by}" }, open)

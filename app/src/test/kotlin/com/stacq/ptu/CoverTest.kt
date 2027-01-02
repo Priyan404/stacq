@@ -91,7 +91,8 @@ class CoverTest {
         // Those in the last year joined in 2023, under the curriculum before.
         assertTrue(names(cse, 7).none { it.startsWith("CSUC") } && names(cse, 7).isNotEmpty())
         assertEquals(2024..9999, examined(cse, 1, "Fundamentals of Computer Organization", "CSUC103"))
-        assertEquals(2026, examined(cse, 4, "Database Systems", "CSUC111").first)
+        // It was Database Management Systems before, first examined in 2022.
+        assertEquals(2022, examined(cse, 4, "Database Systems", "CSUC111").first)
         assertEquals(0..9999, examined(cse, 4, "Something Else", ""))
     }
 

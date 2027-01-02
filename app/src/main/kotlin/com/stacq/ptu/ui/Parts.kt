@@ -189,7 +189,7 @@ fun PaperRow(p: Paper, saved: Boolean?, onSave: () -> Unit, onOpen: () -> Unit, 
         Mark(p)
         Spacer(Modifier.width(13.dp))
         Column(Modifier.weight(1f)) {
-            Label(title, Theme.type.strong, maxLines = 2)
+            if (title == p.subject) Name(title, p.course, Theme.type.strong, lines = 2) else Label(title, Theme.type.strong, maxLines = 2)
             Spacer(Modifier.height(2.dp))
             Label(sub, Theme.type.small, c.muted, maxLines = 2)
         }

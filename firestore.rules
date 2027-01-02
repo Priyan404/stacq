@@ -98,14 +98,14 @@ service cloud.firestore {
         && words(request.resource.data.list, 2, 60000) && request.resource.data.at == request.time;
     }
 
-    // Papers students are missing. One request each.
+    // Papers students are missing. One request each. The year is 0 for study material.
     match /wants/{id} {
       allow read: if student();
       allow create, update: if student()
         && request.resource.data.keys().hasOnly(['course', 'key', 'subject', 'sem', 'year', 'uid', 'at'])
         && request.resource.data.uid == me() && request.resource.data.at == request.time
         && words(request.resource.data.course, 2, 60) && words(request.resource.data.key, 1, 60) && words(request.resource.data.subject, 1, 60)
-        && sem(request.resource.data.sem) && request.resource.data.year is int && request.resource.data.year >= 1990 && request.resource.data.year <= 2100
+        && sem(request.resource.data.sem) && request.resource.data.year is int && (request.resource.data.year == 0 || request.resource.data.year >= 1990 && request.resource.data.year <= 2100)
         && id == me() + '_' + string(request.resource.data.sem) + '_' + string(request.resource.data.year) + '_' + request.resource.data.key;
       allow delete: if student() && resource.data.uid == me();
     }

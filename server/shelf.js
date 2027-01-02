@@ -33,6 +33,10 @@ export class Shelf {
     this.none = new Map();
     /** Told of while everything was being read, so what was read then may be older. */
     this.told = null;
+    // Who has read what, only as a word made from both, so that nobody's reading can be listed. And the sums, for papers and for uploaders.
+    this.sql = ctx.storage.sql;
+    this.sql?.exec('CREATE TABLE IF NOT EXISTS opens (k TEXT PRIMARY KEY) WITHOUT ROWID');
+    this.sql?.exec('CREATE TABLE IF NOT EXISTS sums (k TEXT PRIMARY KEY, n INTEGER NOT NULL) WITHOUT ROWID');
     ctx.blockConcurrencyWhile(async () => {
       this.papers = new Map([...(await this.store.list({ prefix: 'p:' }))].map(([k, v]) => [k.slice(2), v]));
       this.meta = (await this.store.get('meta')) ?? { whole: 0, seen: '', tag: '' };
@@ -42,6 +46,9 @@ export class Shelf {
   async fetch(request) {
     const url = new URL(request.url), pass = request.headers.get('Authorization');
     if (url.pathname === '/state') return Response.json({ papers: this.papers.size, whole: this.meta.whole });
+    if (url.pathname === '/about') return this.about(url.searchParams.get('id'));
+    if (url.pathname === '/opened') return this.opened(url.searchParams.get('ids').split(','), url.searchParams.get('who'));
+    if (url.pathname === '/readers') return this.readers(url.searchParams.get('who'));
     if (url.pathname === '/check') return this.check(url.searchParams.get('id'), pass);
     if (url.pathname === '/told') {
       await this.read(url.searchParams.get('ids').split(','), pass);
@@ -135,11 +142,41 @@ export class Shelf {
     return p ? Response.json({ uid: p.uid, off: p.off }) : new Response(null, { status: 404 });
   }
 
+  /** What a shared link may say of a paper to anyone: not who shared it. */
+  about(id) {
+    const p = this.papers.get(id);
+    return p && !p.off ? Response.json({ subject: p.subject, type: p.type, year: p.year, unit: p.unit, sem: p.sem }) : new Response(null, { status: 404 });
+  }
+
+  /** Each student counts once for a paper and once for whoever shared it. Nobody counts for their own. */
+  async opened(ids, who) {
+    for (const id of ids) {
+      const p = this.papers.get(id);
+      if (!p || p.off || p.uid === who) continue;
+      for (const of of [id, 'by:' + p.uid]) {
+        const sign = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(of + ' ' + who)))].slice(0, 12).map((b) => b.toString(16).padStart(2, '0')).join('');
+        if (this.sql.exec('INSERT OR IGNORE INTO opens VALUES (?) RETURNING k', of + ' ' + sign).toArray().length) this.sql.exec('INSERT INTO sums VALUES (?, 1) ON CONFLICT (k) DO UPDATE SET n = n + 1', of);
+      }
+    }
+    return new Response('Thanks');
+  }
+
+  readers(who) {
+    const n = (k) => this.sql.exec('SELECT n FROM sums WHERE k = ?', k).toArray()[0]?.n ?? 0;
+    const papers = {};
+    for (const p of this.papers.values()) if (p.uid === who) papers[p.id] = n(p.id);
+    return Response.json({ students: n('by:' + who), papers: Object.fromEntries(Object.entries(papers).filter(([, n]) => n > 0)) });
+  }
+
   async set(rows, gone, more) {
     const changed = rows.filter((p) => JSON.stringify(p) !== JSON.stringify(this.papers.get(p.id)));
     if (!changed.length && !gone.length && !more) return;
     for (const p of changed) this.papers.set(p.id, p);
-    for (const id of gone) this.papers.delete(id);
+    for (const id of gone) {
+      this.papers.delete(id);
+      this.sql?.exec('DELETE FROM opens WHERE k > ? AND k < ?', id + ' ', id + '!');
+      this.sql?.exec('DELETE FROM sums WHERE k = ?', id);
+    }
     if (changed.length || gone.length || !this.meta.tag) {
       // Never the same twice, whatever the clock does.
       this.meta.tag = crypto.randomUUID().slice(0, 13);

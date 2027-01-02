@@ -4,7 +4,10 @@ import android.content.SharedPreferences
 import android.os.Build
 import android.util.Log
 import com.stacq.ptu.BuildConfig
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.content.edit
 import com.stacq.ptu.data.Web.number
 import com.stacq.ptu.data.Web.text
@@ -19,8 +22,16 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
-/** A paper a student is missing. */
-class Want(val key: String, val sem: Int, val year: Int, val uid: String)
+/** A paper a student is missing: the exam of [year], or study material if that is 0. */
+class Want(val key: String, val sem: Int, val year: Int, val uid: String, val subject: String = "", val course: String = "", val at: Long = 0) {
+    val id get() = "${uid}_${sem}_${year}_$key"
+}
+
+/** What others have shared since it was asked for, also under an older name or code of the subject. */
+fun Want.answers(all: List<Paper>): List<Paper> = all.filter { p ->
+    // The clock of a phone may be a little ahead.
+    p.uid != uid && p.at > at - 600_000 && (p.course == course || p.course == EVERYONE) && (if (year == 0) p.note else !p.note && p.year == year) && root(p.subject, course) == root(subject, course)
+}
 
 /** What one course uses in one month. Numbers only. */
 class Usage(val students: Int, val opens: Int, val top: List<Pair<String, Int>>)
@@ -58,23 +69,79 @@ class Office(private val uid: String, private val course: String, private val pr
         throw Problem(why(e))
     }
 
-    suspend fun wants(course: String): List<Want> = web {
-        Web.find("wants", "course", text(course)).mapNotNull { (_, f) ->
-            try {
-                Want(f.getJSONObject("key").getString("stringValue"), f.getJSONObject("sem").getInt("integerValue"), f.getJSONObject("year").getInt("integerValue"), f.getJSONObject("uid").getString("stringValue"))
-            } catch (_: JSONException) {
-                null
-            }
+    private fun want(f: JSONObject): Want? = try {
+        fun s(k: String) = f.getJSONObject(k).getString("stringValue")
+        Want(s("key"), f.getJSONObject("sem").getInt("integerValue"), f.getJSONObject("year").getInt("integerValue"), s("uid"), s("subject"), s("course"),
+            f.optJSONObject("at")?.optString("timestampValue")?.takeIf { it.isNotEmpty() }?.let { java.time.Instant.parse(it).toEpochMilli() } ?: 0)
+    } catch (_: JSONException) {
+        null
+    }
+
+    suspend fun wants(course: String): List<Want> = web { Web.find("wants", "course", text(course)).mapNotNull { want(it.second) } }
+
+    suspend fun ask(course: String, s: Subject, year: Int) {
+        val w = Want(s.key.take(60), s.sem, year, uid, s.name.take(60), course, System.currentTimeMillis())
+        web {
+            Web.put("wants/${w.id}", JSONObject().put("course", text(course)).put("key", text(w.key)).put("subject", text(w.subject)).put("sem", number(w.sem)).put("year", number(year)).put("uid", text(uid)))
+        }
+        settled = settled - w.id
+        keepMine(mine.filter { it.id != w.id } + w)
+    }
+
+    suspend fun unask(s: Subject, year: Int) {
+        val id = Want(s.key.take(60), s.sem, year, uid).id
+        web { Web.erase("wants/$id") }
+        keepMine(mine.filter { it.id != id })
+    }
+
+    /** What this student asked for and has not got yet. A copy is on the phone, so looking costs nothing. */
+    var mine by mutableStateOf(readMine()); private set
+    /** Those that were answered. Kept until they are gone from the database too, so nobody is told twice. */
+    private var settled: Set<String>
+        get() = prefs.getStringSet("wants_settled", null).orEmpty()
+        set(ids) = prefs.edit { putStringSet("wants_settled", ids) }
+    /** Papers that came because this student had asked, newest first. */
+    var came by mutableStateOf(prefs.getString("came", "").orEmpty().split(' ').filter { it.isNotEmpty() }); private set
+
+    private fun readMine(): List<Want> = try {
+        JSONArray(prefs.getString("wants", "[]")).let { a -> (0 until a.length()).map { a.getJSONArray(it) }.map { Want(it.getString(0), it.getInt(1), it.getInt(2), uid, it.getString(3), it.getString(4), it.getLong(5)) } }
+    } catch (_: JSONException) {
+        emptyList()
+    }
+
+    private fun keepMine(all: List<Want>) {
+        mine = all
+        prefs.edit { putString("wants", JSONArray(all.map { JSONArray(listOf(it.key, it.sem, it.year, it.subject, it.course, it.at)) }).toString()) }
+    }
+
+    /** Once a day the database is asked too, for what was asked for on another phone. */
+    suspend fun own() {
+        val now = System.currentTimeMillis()
+        if (now - prefs.getLong("wants_at", 0) in 0..20 * 3_600_000L) return
+        val all = web { Web.find("wants", "uid", text(uid)).mapNotNull { want(it.second) } }
+        keepMine(all.filter { it.id !in settled })
+        prefs.edit { putLong("wants_at", now) }
+        for (w in all) if (w.id in settled) clear(w.id)
+        settled = settled.filter { id -> all.any { it.id == id } }.toSet()
+    }
+
+    private fun clear(id: String) = scope.launch {
+        try {
+            Web.erase("wants/$id")
+            settled = settled - id
+        } catch (e: IOException) {
+            Log.w("Stacq", "settle: ${e.message}")
         }
     }
 
-    private fun wantId(s: Subject, year: Int) = "wants/${uid}_${s.sem}_${year}_${s.key}"
-
-    suspend fun ask(course: String, s: Subject, year: Int) = web {
-        Web.put(wantId(s, year), JSONObject().put("course", text(course)).put("key", text(s.key)).put("subject", text(s.name)).put("sem", number(s.sem)).put("year", number(year)).put("uid", text(uid)))
+    /** The student was told that [papers] came for these. */
+    fun settle(wants: List<Want>, papers: List<Paper>) {
+        settled = settled + wants.map { it.id }
+        keepMine(mine.filter { w -> wants.none { it.id == w.id } })
+        came = (papers.map { it.id } + came).distinct().take(12)
+        prefs.edit { putString("came", came.joinToString(" ")) }
+        wants.forEach { clear(it.id) }
     }
-
-    suspend fun unask(s: Subject, year: Int) = web { Web.erase(wantId(s, year)) }
 
     /** The subjects of a course, if someone has listed them: semester, code, name. */
     suspend fun list(course: String): List<Triple<Int, String, String>> = web {
@@ -141,6 +208,7 @@ class Office(private val uid: String, private val course: String, private val pr
     suspend fun forget() = web {
         Web.find("feedback", "uid", text(uid)).forEach { Web.erase("feedback/${it.first}") }
         Web.find("wants", "uid", text(uid)).forEach { Web.erase("wants/${it.first}") }
+        keepMine(emptyList())
         Web.find("usage", "uid", text(uid)).forEach { Web.erase("usage/${it.first}") }
     }
 

@@ -5,7 +5,7 @@ plugins {
 
 // The very code the app reads papers with, so both understand them alike.
 val shared by tasks.registering(Sync::class) {
-    from("../app/src/main/kotlin") { include(listOf("Paper", "Pack", "Cover", "Questions", "Programmes", "Syllabus").map { "com/stacq/ptu/data/$it.kt" }) }
+    from("../app/src/main/kotlin") { include(listOf("Paper", "Pack", "Cover", "Questions", "Programmes", "Syllabus", "Names").map { "com/stacq/ptu/data/$it.kt" }) }
     into(layout.buildDirectory.dir("shared"))
 }
 

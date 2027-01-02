@@ -1,5 +1,6 @@
 package com.stacq.ptu.screens
 
+import com.stacq.ptu.ui.Vacant
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -155,23 +156,30 @@ private class Notice(val at: Long, val paper: Paper?, val event: Event?)
 
 /** What others shared for this student and what the student did, newest first. */
 @Composable
-fun Alerts(news: List<Paper>, state: StacqState, backdrop: Backdrop, open: (Paper) -> Unit) {
+fun Alerts(news: List<Paper>, asked: Set<String>, state: StacqState, backdrop: Backdrop, uploads: () -> Unit, open: (Paper) -> Unit) {
     val c = Theme.colors
     val before = remember { state.seen }
     LaunchedEffect(news.size) { state.markSeen() }
+    val reach = state.reach
+    val readers = reach?.students ?: 0
+    val more = remember { reach?.fresh == true }
+    LaunchedEffect(readers) { reach?.told() }
     val list = (news.map { Notice(it.at, it, null) } + state.events.map { Notice(it.at, null, it) }).sortedByDescending { it.at }
     GlassPane(backdrop, Modifier.width(332.dp), 30.dp) {
-        AnimatedContent(list.isEmpty(), transitionSpec = { fadeIn(tween(320, 80)) togetherWith fadeOut(tween(180)) using SizeTransform(clip = false) { _, _ -> tween(420, easing = Glide) } }, label = "alerts") { none ->
-            if (none) Label("No new notifications", Theme.type.strong, modifier = melt().fillMaxWidth().padding(vertical = 26.dp), align = TextAlign.Center)
+        AnimatedContent(list.isEmpty() && readers == 0, transitionSpec = { fadeIn(tween(320, 80)) togetherWith fadeOut(tween(180)) using SizeTransform(clip = false) { _, _ -> tween(420, easing = Glide) } }, label = "alerts") { none ->
+            if (none) Vacant("No new notifications", "What others share for your semester shows here.", Icons.bell, melt().padding(top = 18.dp, bottom = 22.dp), small = true)
             else Column(melt().padding(6.dp)) {
                 Row(Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Label("Notifications", Theme.type.title, modifier = Modifier.weight(1f).semantics { heading() })
-                    Box(Modifier.press { state.clearEvents() }.heightIn(min = 44.dp).padding(horizontal = 10.dp), Alignment.Center) { Label("Clear", Theme.type.strong, c.ink.copy(alpha = 0.68f)) }
+                    if (list.isEmpty()) Spacer(Modifier.height(44.dp)) else Box(Modifier.press { state.clearEvents() }.heightIn(min = 44.dp).padding(horizontal = 10.dp), Alignment.Center) { Label("Clear", Theme.type.strong, c.ink.copy(alpha = 0.68f)) }
                 }
                 Column(Modifier.heightIn(max = 460.dp).clip(RoundedRectangle(24.dp)).verticalScroll(rememberScrollState())) {
+                    if (readers > 0) Told("${plural(readers, "student")} opened your files", "See it under Your uploads", more, uploads) {
+                        Box(Modifier.size(46.dp).clip(RoundedRectangle(14.dp)).background(c.ink.copy(alpha = 0.08f)), Alignment.Center) { Icon(Icons.eye, c.ink, 22.dp) }
+                    }
                     list.forEach { n ->
                         val p = n.paper
-                        if (p != null) Told(p.subject, "${p.by} shared ${if (p.note) p.unit.ifEmpty { p.type.lowercase() } else "${short(p.type)} ${p.year}"}, ${ago(p.at)}", p.at > before, { open(p) }) {
+                        if (p != null) Told(p.subject, "${p.by} shared ${if (p.note) p.unit.ifEmpty { p.type.lowercase() } else "${short(p.type)} ${p.year}"}${if (p.id in asked) ", as you asked" else ""}, ${ago(p.at)}", p.at > before, { open(p) }) {
                             FirstPage(p, Modifier.size(46.dp), 14.dp)
                         }
                         else n.event?.let { e ->

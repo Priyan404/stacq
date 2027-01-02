@@ -21,6 +21,22 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Links to a paper open in Stacq. The file server proves that they belong to it. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="stacq-files.stacq.workers.dev" />
+                <data android:pathPrefix="/p/" />
+            </intent-filter>
+            <!-- The same from the button on the page behind the link. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="stacq" android:host="p" />
+            </intent-filter>
             <!-- Stacq is offered when a PDF or photos are shared from another app. -->
             <intent-filter android:label="Share on Stacq">
                 <action android:name="android.intent.action.SEND" />

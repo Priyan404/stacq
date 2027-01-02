@@ -118,7 +118,7 @@ fun PaperCard(p: Paper, modifier: Modifier = Modifier, foot: String? = null, art
             Corner(short(p.type))
         }
         Row(Modifier.padding(start = 9.dp, end = 8.dp, top = 9.dp, bottom = if (foot == null) 7.dp else 0.dp), Arrangement.spacedBy(14.dp), Alignment.Bottom) {
-            Label(p.subject, Theme.type.strong.copy(fontSize = 17.sp), modifier = Modifier.weight(1f), maxLines = if (fill) 2 else 1)
+            Name(p.subject, p.course, Theme.type.strong.copy(fontSize = 17.sp), Modifier.weight(1f), if (fill) 2 else 1)
             Year(p.year)
         }
         if (foot != null) Label(foot, Theme.type.small, c.muted, Modifier.padding(start = 9.dp, end = 9.dp, top = 1.dp, bottom = 6.dp), maxLines = 1)
@@ -137,7 +137,7 @@ fun HalfCard(p: Paper, modifier: Modifier = Modifier, onClick: () -> Unit) {
             FirstPage(p, Modifier.fillMaxWidth().aspectRatio(1.42f), 18.dp)
             Corner(short(p.type))
         }
-        Label(p.subject, Theme.type.strong.copy(fontSize = 15.5.sp), modifier = Modifier.padding(start = 7.dp, end = 7.dp, top = 8.dp), maxLines = 1)
+        Name(p.subject, p.course, Theme.type.strong.copy(fontSize = 15.5.sp), Modifier.padding(start = 7.dp, end = 7.dp, top = 8.dp))
         Row(Modifier.padding(start = 7.dp, end = 7.dp, top = 1.dp, bottom = 5.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             Label("Sem ${p.sem}, ${p.by}", Theme.type.small, c.muted, Modifier.weight(1f), maxLines = 1)
             Year(p.year)
@@ -156,7 +156,7 @@ fun NoteCard(p: Paper, modifier: Modifier = Modifier, foot: String, art: ImageBi
                 if (p.part > 0) Tag("Unit ${p.part}")
             }
             Spacer(Modifier.weight(1f))
-            Label(p.subject, Theme.type.strong.copy(fontSize = 18.sp, lineHeight = 21.sp), maxLines = 2)
+            Name(p.subject, p.course, Theme.type.strong.copy(fontSize = 18.sp, lineHeight = 21.sp), lines = 2)
             if (p.topic.isNotEmpty()) Label(p.topic, Theme.type.small.copy(fontWeight = FontWeight.Medium), c.ink.copy(alpha = 0.8f), Modifier.padding(top = 1.dp), maxLines = if (p.subject.length <= 14) 2 else 1)
             Label(foot, Theme.type.small, c.muted, Modifier.padding(top = if (p.topic.isEmpty()) 4.dp else 0.dp), maxLines = 1)
         }

@@ -102,6 +102,8 @@ import com.stacq.ptu.data.Paper
 import com.stacq.ptu.data.Problem
 import com.stacq.ptu.glass.GlassIconButton
 import com.stacq.ptu.glass.GlassPane
+import com.stacq.ptu.BuildConfig
+import com.stacq.ptu.ui.Glide
 import com.stacq.ptu.ui.Icon
 import com.stacq.ptu.ui.Icons
 import com.stacq.ptu.ui.Label
@@ -124,7 +126,7 @@ private val FLOOR = 130.dp
 private val BAR = 56.dp
 
 @Composable
-fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: suspend () -> Unit, page: Int = 0, top: Float = 0f, mark: Boolean = true, stopped: (Last) -> Unit = {},
+fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: suspend () -> Unit, read: () -> Unit, page: Int = 0, top: Float = 0f, mark: Boolean = true, stopped: (Last) -> Unit = {},
     art: ImageBitmap? = null, open: Boolean = true, grown: () -> Float = { 1f }, close: (String?) -> Unit,
 ) {
     val c = Theme.colors
@@ -141,20 +143,28 @@ fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: susp
     var pages by remember { mutableStateOf<Pages?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
     var said by remember { mutableStateOf<String?>(null) }
-    var menu by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf<Drawer?>(null) }
     var flagging by remember { mutableStateOf(false) }
     var again by remember { mutableIntStateOf(0) }
     var list by remember { mutableStateOf<LazyListState?>(null) }
     val pulled = remember { mutableStateOf(false) }
+    val peek = remember { mutableIntStateOf(-1) }
     // Opened from a search, the keyboard would stay over the pages.
     val focus = LocalFocusManager.current
     LaunchedEffect(Unit) { focus.clearFocus() }
-    BackHandler(open) { if (flagging) flagging = false else if (menu) menu = false else close(null) }
+    BackHandler(open) { if (flagging) flagging = false else if (menu != null) menu = null else close(null) }
 
     // Nothing heavy happens while the page grows; the picture from the card stands in for it.
     val still by remember { derivedStateOf { grown() == 1f } }
     var shown by remember { mutableStateOf(false) }
     if (still && pages != null) SideEffect { shown = true }
+    // Looked at, not only tapped by mistake.
+    LaunchedEffect(shown) {
+        if (shown) {
+            delay(2000)
+            read()
+        }
+    }
 
     LaunchedEffect(again) {
         problem = null
@@ -236,7 +246,7 @@ fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: susp
                     translationX = 12.dp.toPx() * (t - s)
                     translationY = roof.toPx() * (t - s)
                 }
-            }) { Sheets(doc, width, page, top, mark, art, roof, { pulled.value }, { list = it }) { sheet, down, middle -> stopped(Last(p.id, sheet, down, middle, doc.count)) } }
+            }) { Sheets(doc, width, page, top, mark, art, roof, { pulled.value }, { peek.intValue }, { list = it }) { sheet, down, middle -> stopped(Last(p.id, sheet, down, middle, doc.count)) } }
             if (art != null) Ghost(art, grown, roof) { if (!shown) 1f else ((1 - grown()) * 4).coerceIn(0f, 1f) }
             if (still && (problem != null || slow && doc?.begun != true)) Column(Modifier.align(Alignment.Center).padding(36.dp).clip(com.kyant.shapes.RoundedRectangle(30.dp)).background(c.card).padding(20.dp), Arrangement.spacedBy(18.dp), Alignment.CenterHorizontally) {
                 if (problem == null) {
@@ -251,7 +261,7 @@ fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: susp
         }
 
         AnimatedVisibility(still && open, Modifier.fillMaxSize(), enter = fadeIn(tween(260)), exit = fadeOut(tween(110))) { Box(Modifier.fillMaxSize()) {
-        pages?.takeIf { it.count > 1 }?.let { doc -> list?.let { Grip(it, doc.shapes, roof, FLOOR, backdrop) { on -> pulled.value = on } } }
+        pages?.takeIf { it.count > 1 }?.let { doc -> list?.let { Grip(it, doc, roof, FLOOR, backdrop, { on -> pulled.value = on }) { i -> peek.intValue = i } } }
         Row(Modifier.statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             GlassIconButton(Icons.close, "Close", { close(null) }, backdrop, boost = overPaper())
             GlassBar(backdrop, Modifier.weight(1f), overPaper()) {
@@ -264,21 +274,47 @@ fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: susp
                     Label("${p.topic.ifEmpty { p.detail }}, by ${p.by}", Theme.type.small.copy(lineHeight = Theme.type.tiny.lineHeight * 1.2f), c.ink.copy(alpha = 0.78f), maxLines = 1)
                 }
             }
-            GlassIconButton(Icons.warn, "Report", { menu = false; flagging = true }, backdrop, tint = c.red, boost = overPaper())
+            GlassIconButton(Icons.warn, "Report", { menu = null; flagging = true }, backdrop, tint = c.red, boost = overPaper())
         }
 
         Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(14.dp), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
             Toast(said, backdrop)
             // As clear as the top. Its glass thickens only under words.
-            val thick = animateFloatAsState(if (menu) 0.45f else 0f, tween(240), label = "thick")
+            val thick = animateFloatAsState(if (menu != null) 0.45f else 0f, tween(240), label = "thick")
             GlassBar(backdrop, Modifier.width(if (mine) 284.dp else 224.dp), overPaper(), 32.dp, { thick.value }) {
                 Column {
-                    AnimatedVisibility(menu, enter = expandVertically(spring(0.85f, 380f)) + fadeIn(), exit = androidx.compose.animation.shrinkVertically() + fadeOut()) {
-                        Column(Modifier.padding(start = 8.dp, end = 8.dp, top = 10.dp)) {
+                    val name = "${p.subject} ${p.detail}.pdf".replace(Regex("[\\\\/:*?\"<>|]"), " ")
+                    fun pass(what: Intent) = try {
+                        context.startActivity(Intent.createChooser(what, null))
+                    } catch (_: ActivityNotFoundException) {
+                        said = "No app can take this."
+                    }
+                    AnimatedVisibility(menu != null, enter = expandVertically(tween(340, easing = Glide)) + fadeIn(tween(240, 50)), exit = androidx.compose.animation.shrinkVertically(tween(280, easing = Glide)) + fadeOut(tween(130))) {
+                        // What was last asked stays while it goes.
+                        var last by remember { mutableStateOf(menu) }
+                        menu?.let { last = it }
+                        if (last == Drawer.Send) Column(Modifier.padding(start = 8.dp, end = 8.dp, top = 10.dp)) {
+                            Choice(Icons.link, "Send a link", "Opens right in Stacq") {
+                                menu = null
+                                // Their chat shows the name of the paper above the link.
+                                pass(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "${p.subject}, ${p.detail}\n${BuildConfig.FILES}/p/${p.id}"))
+                            }
+                            Choice(Icons.paper, "Send the PDF", "Works without Stacq") {
+                                menu = null
+                                act {
+                                    val f = whole()
+                                    val copy = File(File(context.cacheDir, "send").apply { mkdirs() }, name)
+                                    withContext(Dispatchers.IO) { f.copyTo(copy, overwrite = true) }
+                                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", copy)
+                                    pass(Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                                }
+                            }
+                        }
+                        else Column(Modifier.padding(start = 8.dp, end = 8.dp, top = 10.dp)) {
                             Label("Delete this for everyone?", Theme.type.small, c.ink.copy(alpha = 0.7f), Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
                             Box(
                                 Modifier.fillMaxWidth().press {
-                                    menu = false
+                                    menu = null
                                     act {
                                         remove()
                                         close("Deleted for everyone")
@@ -291,7 +327,6 @@ fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: susp
                     Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 8.dp), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
                         val saved = library.isSaved(p)
                         Tool(if (saved) Icons.savedOn else Icons.saved, if (saved) "Remove from saved" else "Save") { library.toggleSaved(p) }
-                        val name = "${p.subject} ${p.detail}.pdf".replace(Regex("[\\\\/:*?\"<>|]"), " ")
                         if (Build.VERSION.SDK_INT >= 29) Tool(Icons.save, "Download") {
                             act {
                                 files.export(whole(), name)
@@ -299,24 +334,8 @@ fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: susp
                                 said = Did.Downloaded.words
                             }
                         }
-                        Tool(Icons.send, "Send to another app") {
-                            act {
-                                val f = whole()
-                                val copy = File(File(context.cacheDir, "send").apply { mkdirs() }, name)
-                                withContext(Dispatchers.IO) { f.copyTo(copy, overwrite = true) }
-                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", copy)
-                                try {
-                                    context.startActivity(
-                                        Intent.createChooser(
-                                            Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null,
-                                        )
-                                    )
-                                } catch (_: ActivityNotFoundException) {
-                                    said = "No app can take this file."
-                                }
-                            }
-                        }
-                        if (mine) Tool(Icons.bin, "Delete") { menu = !menu }
+                        Tool(Icons.send, "Send to others") { menu = if (menu == Drawer.Send) null else Drawer.Send }
+                        if (mine) Tool(Icons.bin, "Delete") { menu = if (menu == Drawer.Delete) null else Drawer.Delete }
                     }
                 }
             }
@@ -341,6 +360,19 @@ private fun Modifier.ring(track: Color, ink: Color, at: () -> Float) = drawBehin
     drawArc(ink, 0f, 360f * at().coerceAtLeast(0.04f), false, style = s)
 }
 
+/** What the bar at the bottom is opened for. */
+private enum class Drawer { Send, Delete }
+
+@Composable
+private fun Choice(icon: androidx.compose.ui.graphics.vector.ImageVector, name: String, sub: String, go: () -> Unit) =
+    Row(Modifier.fillMaxWidth().press(go).heightIn(min = 54.dp).padding(horizontal = 14.dp, vertical = 5.dp).semantics(mergeDescendants = true) {}, Arrangement.spacedBy(13.dp), Alignment.CenterVertically) {
+        Icon(icon, Theme.colors.ink, 22.dp)
+        Column {
+            Label(name, Theme.type.strong, maxLines = 1)
+            Label(sub, Theme.type.small, Theme.colors.ink.copy(alpha = 0.7f), maxLines = 1)
+        }
+    }
+
 @Composable
 private fun Tool(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) =
     Box(Modifier.size(52.dp).press(onClick).clip(Capsule()).semantics { contentDescription = label }, Alignment.Center) { Icon(icon, Theme.colors.ink, 24.dp) }
@@ -361,7 +393,7 @@ private fun Ghost(art: ImageBitmap, grown: () -> Float, roof: Dp, seen: () -> Fl
 
 /** The pages, one under another. Two fingers zoom; when zoomed, one finger moves around. It opens at [top] of page [from], and with [mark] shows the place for a moment. */
 @Composable
-private fun Sheets(doc: Pages, width: Int, from: Int, top: Float, mark: Boolean, art: ImageBitmap?, roof: Dp, pulled: () -> Boolean, has: (LazyListState) -> Unit, rests: (Int, Float, Int) -> Unit) {
+private fun Sheets(doc: Pages, width: Int, from: Int, top: Float, mark: Boolean, art: ImageBitmap?, roof: Dp, pulled: () -> Boolean, peek: () -> Int, has: (LazyListState) -> Unit, rests: (Int, Float, Int) -> Unit) {
     var scale by remember { mutableFloatStateOf(1f) }
     var shift by remember { mutableStateOf(Offset.Zero) }
     BoxWithConstraints(
@@ -402,7 +434,7 @@ private fun Sheets(doc: Pages, width: Int, from: Int, top: Float, mark: Boolean,
             doc.follow(width) {
                 val seen = list.layoutInfo.visibleItemsInfo
                 val at = list.firstVisibleItemIndex
-                Look(seen.firstOrNull()?.index ?: at, seen.lastOrNull()?.index ?: at, !list.lastScrolledBackward, list.isScrollInProgress, pulled())
+                Look(seen.firstOrNull()?.index ?: at, seen.lastOrNull()?.index ?: at, !list.lastScrolledBackward, list.isScrollInProgress, pulled(), peek())
             }
         }
         val here = remember { Animatable(if (mark && top > 0f) 1f else 0f) }
@@ -412,8 +444,9 @@ private fun Sheets(doc: Pages, width: Int, from: Int, top: Float, mark: Boolean,
         }
         // Told each time the pages come to rest, so the place is kept however the app is left.
         LaunchedEffect(list) {
-            snapshotFlow { !list.isScrollInProgress && list.layoutInfo.visibleItemsInfo.isNotEmpty() }.collect { rest ->
-                if (!rest) return@collect
+            // A jump moves them without ever being seen to move, so the place itself is watched too.
+            snapshotFlow { if (list.isScrollInProgress || pulled() || list.layoutInfo.visibleItemsInfo.isEmpty()) null else list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset }.collect { rest ->
+                if (rest == null) return@collect
                 val seen = list.layoutInfo.visibleItemsInfo
                 val first = seen.find { it.index == list.firstVisibleItemIndex } ?: return@collect
                 val middle = (list.layoutInfo.viewportStartOffset + list.layoutInfo.viewportEndOffset) / 2
@@ -433,7 +466,7 @@ private fun Sheets(doc: Pages, width: Int, from: Int, top: Float, mark: Boolean,
         ) {
             items(doc.count) { i ->
                 // Only this page is done again when its picture comes, not its neighbours.
-                val seen by remember(doc, i) { derivedStateOf { doc.sharp[i] ?: doc.small[i] } }
+                val seen by remember(doc, i) { derivedStateOf { doc.sharp[i] ?: doc.small[i] ?: doc.tiny[i] } }
                 val ready = remember { seen != null }
                 Box(Modifier.fillMaxWidth().aspectRatio(1f / doc.shapes[i]).clip(com.kyant.shapes.RoundedRectangle(10.dp)).background(Color.White).semantics { contentDescription = "Page ${i + 1} of ${doc.count}" }) {
                     val clear by animateFloatAsState(if (seen != null) 1f else 0f, tween(if (ready || pulled()) 0 else 200), label = "page")

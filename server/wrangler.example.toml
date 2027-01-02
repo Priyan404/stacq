@@ -29,3 +29,4 @@ new_sqlite_classes = ["Shelf"]
 # The newest app, which phones look for and fetch: Stacq.apk and stacq.json. Made by release.mjs.
 [assets]
 directory = "./app"
+binding = "ASSETS"

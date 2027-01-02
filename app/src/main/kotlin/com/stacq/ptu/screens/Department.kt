@@ -89,8 +89,9 @@ fun Department(state: StacqState, library: Library, startSem: Int, front: Boolea
     }
     val known = library.everyone()
     LaunchedEffect(course, known) { quietly { far = library.of(course) } }
-    val papers = far ?: known?.filter { it.course == course || it.course == EVERYONE }?.map { it.placed(course) }
-    val terms = remember(papers, listed, course) { terms(course, papers.orEmpty(), listed) }
+    val papers = far ?: known?.across(course)
+    // An elective somebody asked for stands among the subjects too, or nobody would see it.
+    val terms = remember(papers, listed, course, wants) { terms(course, papers.orEmpty(), listed, wants.filter { it.subject.isNotEmpty() }.map { Triple(it.sem, if (tidy(it.subject) == it.key) "" else it.key, it.subject) }) }
     LaunchedEffect(course) { sem = sem.coerceAtMost(semesters(course)) }
     val term = terms[(sem - 1).coerceIn(terms.indices)]
     BackHandler(front && topic == null) { if (choosing) choosing = false else close() }
@@ -165,7 +166,7 @@ fun Department(state: StacqState, library: Library, startSem: Int, front: Boolea
                 }
                 Spacer(Modifier.height(8.dp))
                 if (papers == null) {
-                    if (library.trouble != null) Nothing(library.trouble!!)
+                    if (library.trouble != null) Nothing("", "", Icons.waves, library.trouble)
                     else repeat(2) { Box(Modifier.padding(bottom = 12.dp).fillMaxWidth().height(210.dp).pulse(RoundedRectangle(30.dp))) }
                 } else {
                     Overview(terms, sem) { sem = it }
@@ -174,14 +175,13 @@ fun Department(state: StacqState, library: Library, startSem: Int, front: Boolea
                         if (runs) Chip("Edit subjects", false) { topic = Topic.List }
                     }
                     AnimatedContent(term, Modifier.animateContentSize(tween(360, easing = Glide)), transitionSpec = { fadeIn(tween(260, 50)) togetherWith fadeOut(tween(130)) }, contentKey = { course to it.sem }, label = "term") { t ->
-                        if (t.subjects.isEmpty()) Label(
-                            if (runs) "No subjects here yet. Tap Edit subjects and paste them from the syllabus." else "No subjects here yet. They appear as papers are shared.",
-                            Theme.type.body, c.muted, Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                        if (t.subjects.isEmpty()) Vacant(
+                            "No subjects here yet", if (runs) "Tap Edit subjects and paste them from the syllabus." else "They appear as papers are shared.", Icons.grid, Modifier.padding(vertical = 14.dp), small = true,
                         )
                         else Group {
                             t.subjects.forEachIndexed { i, s ->
                                 if (i > 0) Line()
-                                Shelf(course, t, s, wants) { topic = Topic.Cell(s, it) }
+                                Shelf(course, t, s, wants, { topic = null; share(Paper("", true, s.name.take(60), s.code.take(12), course, s.sem, "", 0, 0, me, "", 0)) }) { topic = Topic.Cell(s, it) }
                             }
                         }
                     }
@@ -240,11 +240,16 @@ private fun Overview(terms: List<Term>, sem: Int, pick: (Int) -> Unit) {
 
 /** One subject and its last five exams. */
 @Composable
-private fun Shelf(course: String, t: Term, s: Subject, wants: List<Want>, pick: (Int) -> Unit) {
+private fun Shelf(course: String, t: Term, s: Subject, wants: List<Want>, notes: () -> Unit, pick: (Int) -> Unit) {
     val c = Theme.colors
+    val older = remember(s, course) { before(s.name, s.code, course) }
     Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 16.dp), Arrangement.spacedBy(11.dp)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-            Label(s.name, Theme.type.strong, modifier = Modifier.weight(1f), maxLines = 2)
+            Column(Modifier.weight(1f)) {
+                Label(s.name, Theme.type.strong, maxLines = 2)
+                // Its papers from before are here as well.
+                if (older != null) Label(if (same(older.name, s.name)) "With the papers of ${older.code}" else "With the papers of ${older.name}, ${older.code}", Theme.type.small, c.muted, maxLines = 2)
+            }
             if (s.code.isNotBlank()) Label(s.code.uppercase(), Theme.type.small, c.muted, maxLines = 1)
         }
         val held = t.years(s)
@@ -278,8 +283,15 @@ private fun Shelf(course: String, t: Term, s: Subject, wants: List<Want>, pick: 
                 }
             }
         }
+        val need = wants.count { it.key == s.key && it.sem == s.sem && it.year == 0 }
+        if (need > 0) Row(Modifier.fillMaxWidth().press(notes).clip(RoundedRectangle(15.dp)).background(c.sunken).heightIn(min = 44.dp).padding(horizontal = 14.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+            Label("${plural(need, "student")} asked for notes", Theme.type.strong.copy(fontSize = 14.5.sp), modifier = Modifier.weight(1f), maxLines = 1)
+            Label("I have them", Theme.type.strong.copy(fontSize = 14.5.sp), c.muted, maxLines = 1)
+        }
     }
 }
+
+private fun same(a: String, b: String) = tidy(a) == tidy(b)
 
 @Composable
 private fun Cell(t: Topic.Cell, term: Term, wants: List<Want>, me: String, open: (Paper) -> Unit, share: () -> Unit, ask: (Boolean) -> Unit) {
@@ -293,7 +305,7 @@ private fun Cell(t: Topic.Cell, term: Term, wants: List<Want>, me: String, open:
             Row(Modifier.fillMaxWidth().press { open(p) }.heightIn(min = 54.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Label(p.type, Theme.type.strong)
-                    Label("Shared by ${p.by}", Theme.type.small, soft, maxLines = 1)
+                    Label("Shared by ${p.by}" + if (p.code.isBlank() || p.code == t.subject.code) "" else ", as ${p.code}", Theme.type.small, soft, maxLines = 1)
                 }
                 Icon(Icons.next, soft, 16.dp)
             }

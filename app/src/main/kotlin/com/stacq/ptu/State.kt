@@ -211,6 +211,10 @@ class StacqState(private val prefs: SharedPreferences, val files: Files, val aut
     private var libraryFor = ""
     var bank: Bank? = null; private set
     var office: Office? = null; private set
+    var reach: com.stacq.ptu.data.Reach? = null; private set
+
+    /** The paper of a link that was tapped, until it is open. */
+    var link by mutableStateOf<String?>(null)
 
     /** The name they typed, kept on the phone. */
     private var called = ""
@@ -250,6 +254,8 @@ class StacqState(private val prefs: SharedPreferences, val files: Files, val aut
             library?.close()
             bank?.close()
             office?.close()
+            reach?.close()
+            reach = if (key.isEmpty()) null else com.stacq.ptu.data.Reach(auth.user!!.uid, prefs)
             libraryFor = key
             // Before the library, which is what the pages watch.
             bank = if (key.isEmpty()) null else Bank(auth.user!!.uid, files, files.bank)
@@ -343,7 +349,8 @@ class StacqState(private val prefs: SharedPreferences, val files: Files, val aut
 
     suspend fun signOut(context: Context) {
         auth.signOut()
-        prefs.edit { remove("uid").remove("course").remove("year").remove("second").remove("seen").remove("opened").remove("last").remove("name").remove("events").remove("cleared").remove("usage").remove("learned") }
+        prefs.edit { remove("uid").remove("course").remove("year").remove("second").remove("seen").remove("opened").remove("last").remove("name").remove("events").remove("cleared").remove("usage").remove("learned")
+            for (k in listOf("wants", "wants_at", "wants_settled", "came", "read", "reading", "readers", "readers_told")) remove(k) }
         course = ""
         seen = 0
         called = ""

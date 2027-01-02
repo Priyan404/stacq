@@ -88,6 +88,26 @@ object Web {
     /** Has the file server look at these papers again. */
     suspend fun told(ids: List<String>) { server("/list?ids=${ids.joinToString(",")}", "POST") }
 
+    /** This student has read these. */
+    suspend fun opened(ids: List<String>) { server("/opened?ids=${ids.joinToString(",")}", "POST") }
+
+    /** How many students read what this one shared, and how many read each of the papers. */
+    suspend fun readers(): Pair<Int, Map<String, Int>> = server("/opened", "GET").second.let { said ->
+        try {
+            val o = JSONObject(said)
+            val each = o.getJSONObject("papers")
+            o.getInt("students") to each.keys().asSequence().associateWith { each.getInt(it) }
+        } catch (_: org.json.JSONException) {
+            throw IOException("not numbers")
+        }
+    }
+
+    /** One paper, as the database has it now. */
+    suspend fun paper(id: String): Paper? {
+        val rows = JSONArray(ask("batchGet", JSONObject().put("documents", JSONArray(listOf("$root/papers/$id")))))
+        return (0 until rows.length()).firstNotNullOfOrNull { rows.getJSONObject(it).optJSONObject("found") }?.let(::read)
+    }
+
     private suspend fun find(query: JSONObject, all: Boolean = false): List<Paper> {
         val rows = JSONArray(ask("runQuery", JSONObject().put("structuredQuery", query)))
         return (0 until rows.length()).mapNotNull { rows.getJSONObject(it).optJSONObject("document") }.mapNotNull(::read).filter { all || !it.hidden }

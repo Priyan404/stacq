@@ -62,28 +62,44 @@ fun syllabus(course: String, now: Calendar = Calendar.getInstance()): List<Tripl
 fun official(course: String, listed: List<Triple<Int, String, String>> = emptyList()): List<Triple<Int, String, String>> =
     syllabus(course).filter { s -> listed.none { it.first == s.first } } + listed
 
-/** In which semester a course has each of its subjects now. */
-private val places = java.util.concurrent.ConcurrentHashMap<String, Map<String, Int>>()
+/** In which semesters a course has each of its subjects now, by root. More than one while students of two curricula study side by side. */
+private val places = java.util.concurrent.ConcurrentHashMap<String, Map<String, List<Curriculum.Line>>>()
 
-/** A subject everyone has comes in the first semester for some branches and in the second for others. This puts it where [course] has it. */
-fun Paper.placed(course: String): Paper {
-    if (this.course != EVERYONE) return this
-    val at = places.getOrPut(course) {
+private fun Paper.seats(course: String): List<Int> {
+    if (this.course != EVERYONE && this.course != course) return emptyList()
+    val now = places.getOrPut(course) {
         val now = Calendar.getInstance()
-        (semesters(course) downTo 1).flatMap { s -> followed(course, s, now)?.lines.orEmpty().filter { it.sem == s }.map { same(it.name) to s } }.toMap()
-    }[same(subject)] ?: return this
-    return if (at == sem) this else copy(sem = at)
+        (1..semesters(course)).flatMap { s -> followed(course, s, now)?.lines.orEmpty().filter { it.sem == s } }.groupBy { root(it.name, course) }
+    }
+    // An elective is held when there are students for it, so its papers stay in the semester they name.
+    return now[root(subject, course)].orEmpty().filter { this.course == EVERYONE || !it.chosen }.map { it.sem }
 }
+
+/**
+ * The paper in the semester where [course] has its subject now. A subject everyone has comes in the first semester for
+ * some branches and in the second for others, and a new curriculum moves subjects about.
+ */
+fun Paper.placed(course: String): Paper = seats(course).let { at -> if (at.isEmpty() || sem in at) this else copy(sem = at[0]) }
+
+/** The same in each of the semesters that has it now: an older paper is there for those of the old curriculum and of the new one. */
+fun Paper.everyplace(course: String): List<Paper> = placed(course).let { p -> listOf(p) + seats(course).distinct().filter { it != p.sem }.map { p.copy(sem = it) } }
+
+/** All papers of [course], in every semester where they belong. */
+fun List<Paper>.across(course: String): List<Paper> = filter { it.course == course || it.course == EVERYONE }.flatMap { it.everyplace(course) }
 
 private fun same(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
 
 /** The years a subject can have been examined in, as its curriculum came and went. All of them if no curriculum has it. */
 fun examined(course: String, sem: Int, name: String, code: String): IntRange {
     val all = curricula.filter { it.course == course }
-    val has = all.filter { c -> c.lines.any { it.sem == sem && (code.isNotEmpty() && it.code == code || same(it.name) == same(name)) } }
+    // Its years under an older name, code or semester count too.
+    val has = all.mapNotNull { c ->
+        (c.lines.find { it.sem == sem && (code.isNotEmpty() && it.code == code || same(it.name) == same(name)) } ?: c.lines.find { it.sem > 0 && it.asked && !it.chosen && root(it.name, course) == root(name, course) })?.let { c.from to it.sem }
+    }
     if (has.isEmpty()) return 0..9999
-    val next = all.filter { c -> c.from > has.maxOf { it.from } }.minOfOrNull { it.from }
-    return has.minOf { it.from } + sem / 2..(if (next == null) 9999 else next + sem / 2 - 1)
+    val (last, at) = has.maxBy { it.first }
+    val next = all.filter { it.from > last }.minOfOrNull { it.from }
+    return has.minOf { (from, s) -> from + s / 2 }..(if (next == null) 9999 else next + at / 2 - 1)
 }
 
 /** Whether a subject was in the curriculum followed by those examined in [year]. */
@@ -97,7 +113,7 @@ val everySubject: List<Known> by lazy { curricula.sortedByDescending { it.from }
 fun codeIn(year: Int, name: String, code: String, course: String): String {
     val those = everySubject.filter { it.code == code }
     if (those.isEmpty() || those.any { it.current(year) }) return code
-    return everySubject.filter { it.name.equals(name, true) && (course == EVERYONE || it.course == course) && it.current(year) }.map { it.code }.distinct().singleOrNull().orEmpty()
+    return everySubject.filter { (course == EVERYONE && it.name.equals(name, true) || it.course == course && root(it.name, course) == root(name, course)) && it.current(year) }.map { it.code }.distinct().singleOrNull().orEmpty()
 }
 
 /** Whether all of B.Tech has a subject that [has] have in this semester. A course too young to have had the semester does not count. */

@@ -67,7 +67,7 @@ class Library(private val uid: String, private val course: String, private val k
     /** As the server tells it, and the same with each subject in the semester where this course has it. */
     private var raw: List<Paper>? = null
     private var feed by mutableStateOf<List<Paper>?>(null)
-    private val sems by derivedStateOf { feed.orEmpty().filter { it.course == course || it.course == EVERYONE }.groupBy { it.sem } }
+    private val sems by derivedStateOf { feed.orEmpty().across(course).groupBy { it.sem } }
 
     /** Null until the first answer. */
     fun papers(sem: Int): List<Paper>? = if (feed == null) null else sems[sem].orEmpty()
@@ -232,13 +232,16 @@ class Library(private val uid: String, private val course: String, private val k
     /** Everything known here, from every course and semester. Null until something has answered. */
     fun everyone(): List<Paper>? = feed
 
+    /** One paper by its id, also if it was shared a moment ago. Null if it is not there for everyone any more. */
+    suspend fun find(id: String): Paper? = (raw?.find { it.id == id } ?: web { Web.paper(id) }?.takeIf { !it.hidden || it.uid == uid })?.placed(course)
+
     /** The list here holds only the newest, so once that is full it may lack older ones. */
     private val full get() = short && raw.orEmpty().size >= MOST
 
-    /** All papers of one course, each where that course has it. */
+    /** All papers of one course, each in every semester where that course has it. */
     suspend fun of(name: String): List<Paper> {
         if (!full) refresh()
-        return (if (full) web { Web.course(listOf(name, EVERYONE)) } else raw.orEmpty().filter { it.course == name || it.course == EVERYONE }).map { it.placed(name) }
+        return (if (full) web { Web.course(listOf(name, EVERYONE)) } else raw.orEmpty()).across(name)
     }
 
     /** Fetches what is new, unless that was done a moment ago. Without internet it goes on trying. */

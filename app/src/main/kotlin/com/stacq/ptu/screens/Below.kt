@@ -70,7 +70,7 @@ fun Resume(p: Paper, last: Last, go: () -> Unit) = Column {
         Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
             // One line each. The page comes first, as the end is what a narrow phone leaves out.
             val what = if (p.year > 0) "${short(p.type)} ${p.year}" else p.unit.ifEmpty { p.type }
-            Label(p.subject, Theme.type.strong, maxLines = 1)
+            Name(p.subject, p.course, Theme.type.strong)
             Label(if (last.count > 1) "Page ${last.page + 1} of ${last.count}, $what" else what, Theme.type.small, c.muted, maxLines = 1)
         }
         Icon(Icons.next, c.muted, 17.dp)
@@ -92,7 +92,7 @@ fun Practice(topics: List<Asker>, go: (Subject) -> Unit) = Column {
                 Modifier.size((192 * letters.coerceIn(1f, 1.3f)).dp, (40 + 94 * letters).dp).press { go(t.subject) }.clip(RoundedRectangle(28.dp)).background(c.card).semantics(mergeDescendants = true) {}.padding(horizontal = 18.dp, vertical = 16.dp),
                 Arrangement.SpaceBetween,
             ) {
-                Label(t.subject.name, Theme.type.strong.copy(fontSize = 17.5.sp, lineHeight = 22.sp), maxLines = 2)
+                Name(t.subject.name, t.subject.papers.firstOrNull()?.course.orEmpty(), Theme.type.strong.copy(fontSize = 17.5.sp, lineHeight = 22.sp), lines = 2)
                 Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                     Label("$n", Theme.type.large.copy(fontSize = 30.sp, lineHeight = 34.sp))
                     Label(if (t.again > 0) "asked again" else if (n == 1) "question" else "questions", Theme.type.small, c.muted, Modifier.weight(1f), maxLines = 1)

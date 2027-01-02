@@ -1,5 +1,11 @@
 package com.stacq.ptu.screens
 
+import androidx.compose.runtime.remember
+import com.stacq.ptu.ui.whole
+import com.stacq.ptu.ui.joined
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.foundation.text.modifiers.TextAutoSizeLayoutScope
 import android.content.Context
 import android.provider.Settings
 import android.view.accessibility.AccessibilityManager
@@ -257,6 +263,15 @@ private class Rolled(private val gone: Float) : Shape {
     }
 }
 
+/** The largest letters in which no word is cut or broken in two. */
+private object Whole : TextAutoSize {
+    override fun TextAutoSizeLayoutScope.getFontSize(constraints: Constraints, text: AnnotatedString): TextUnit =
+        ((28 downTo 18).firstOrNull { performLayout(constraints, text, it.sp).whole() } ?: 17).sp
+
+    override fun equals(other: Any?) = other === this
+    override fun hashCode() = 17
+}
+
 /** It never goes under the header, where the page fades to white: it rolls up below it instead. */
 @Composable
 private fun Banner(ad: Ad, gone: () -> Float, away: () -> Float) {
@@ -279,8 +294,8 @@ private fun Banner(ad: Ad, gone: () -> Float, away: () -> Float) {
                 Label(ad.over, Theme.type.strong.copy(fontSize = 14.sp, lineHeight = 18.sp), coat.ink, maxLines = 2)
                 Box(Modifier.weight(1f).padding(top = 5.dp, bottom = 8.dp)) {
                     BasicText(
-                        ad.head, style = Theme.type.hero.copy(color = coat.ink, fontSize = 28.sp, lineHeight = 1.06.em(), letterSpacing = (-0.9).sp), maxLines = 3, overflow = TextOverflow.Ellipsis,
-                        autoSize = TextAutoSize.StepBased(17.sp, 28.sp, 1.sp),
+                        remember(ad.head) { joined(ad.head) }, style = Theme.type.hero.copy(color = coat.ink, fontSize = 28.sp, lineHeight = 1.06.em(), letterSpacing = (-0.9).sp), maxLines = 3, overflow = TextOverflow.Ellipsis,
+                        autoSize = Whole,
                     )
                 }
                 Box(Modifier.clip(Capsule()).background(coat.pill).heightIn(min = 38.dp).padding(horizontal = 16.dp), Alignment.Center) {

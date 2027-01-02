@@ -1,11 +1,11 @@
 {
- "code": 35,
- "name": "3.5",
- "size": 3937983,
- "sha256": "3b936102981e4ad4d27f91c00c5ad6a6d81a58a16bbb613a5b09555e990119cd",
+ "code": 36,
+ "name": "3.6",
+ "size": 3989775,
+ "sha256": "0177eca0a9276882279c0c356f43d3b79c5527356c6f0c705a60b48a41dce7f5",
  "notes": [
-  "Opens from one shared list, however many use it",
-  "One paper and one note on Home, new every visit",
-  "Warns you if a paper is already there"
+  "Ask for a paper nobody has shared yet",
+  "Send a paper as a link on WhatsApp",
+  "Hold the page number to see small pages"
  ]
 }

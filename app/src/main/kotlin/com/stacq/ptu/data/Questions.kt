@@ -218,9 +218,9 @@ val Question.short get() = part == "A" || part.isEmpty() && marks in 1..3
 /** One subject of a semester with the papers there are for it. */
 class Subject(val key: String, val name: String, val code: String, val sem: Int, val papers: List<Paper>)
 
-private fun tidy(s: String) = s.uppercase().filter { it.isLetterOrDigit() }
+internal fun tidy(s: String) = s.uppercase().filter { it.isLetterOrDigit() }
 
-private val little = setOf("of", "and", "the", "in", "for", "to", "with", "on", "a", "an")
+internal val little = setOf("of", "and", "the", "in", "for", "to", "with", "on", "a", "an")
 
 /** "FCO" for Fundamentals of Computer Organization. Empty for a single word. */
 fun initials(name: String): String = name.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() && it !in little }.let { w -> if (w.size < 2) "" else w.joinToString("") { it.take(1) }.uppercase() }
@@ -237,7 +237,13 @@ fun subjects(papers: List<Paper>, official: List<Triple<Int, String, String>> = 
         .filter { initials(it.second).isNotEmpty() }.groupBy({ it.first to initials(it.second) }, { it.third }).mapValues { it.value.distinct().singleOrNull() }
     // One name in one semester is one subject, also after its code was changed.
     val names = official.associate { (sem, code, name) -> (sem to tidy(name)) to plainKey(name, code) }
-    fun key(name: String, code: String, sem: Int) = names[sem to tidy(name)] ?: plainKey(name, code).let { k -> if (code.isBlank()) shorts[sem to k] ?: k else k }
+    fun one(name: String, code: String, sem: Int) = names[sem to tidy(name)] ?: plainKey(name, code).let { k -> if (code.isBlank()) shorts[sem to k] ?: k else k }
+    // Its older name or code leads to the same subject. What is taught now comes first, then what the newest papers say.
+    val course = papers.firstOrNull { it.course != EVERYONE }?.course ?: EVERYONE
+    val linked = HashMap<Pair<Int, String>, String>()
+    official.forEach { (sem, code, name) -> linked.putIfAbsent(sem to root(name, course), one(name, code, sem)) }
+    papers.sortedWith(compareBy({ it.code.isBlank() }, { -it.year })).forEach { linked.putIfAbsent(it.sem to root(it.subject, course), one(it.subject, it.code, it.sem)) }
+    fun key(name: String, code: String, sem: Int) = linked[sem to root(name, course)] ?: one(name, code, sem)
     val by = papers.groupBy { it.sem to key(it.subject, it.code, it.sem) }
     val listed = official.map { (sem, code, name) -> Subject(key(name, code, sem), name, code, sem, by[sem to key(name, code, sem)].orEmpty()) }
     val had = listed.map { it.sem to it.key }.toSet()
