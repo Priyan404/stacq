@@ -16,3 +16,16 @@ SITE = ""
 name = "UPLOADS"
 namespace_id = "1001"
 simple = { limit = 10, period = 60 }
+
+# The one shared list of papers, kept by shelf.js.
+[[durable_objects.bindings]]
+name = "SHELF"
+class_name = "Shelf"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Shelf"]
+
+# The newest app, which phones look for and fetch: Stacq.apk and stacq.json. Made by release.mjs.
+[assets]
+directory = "./app"

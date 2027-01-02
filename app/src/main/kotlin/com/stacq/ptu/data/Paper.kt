@@ -33,17 +33,27 @@ data class Paper(
     val base get() = type.substringBefore(',')
     /** The month of the exam, 0 if it is not known. */
     val month get() = months.indexOf(type.substringAfter(", ", "").take(3)) + 1
-    fun matches(words: List<String>): Boolean {
-        val hay = "$subject $code $unit $type $year $by $course ${brief(course)} sem $sem semester $sem ${if (note) "notes study material" else "question paper"}".lowercase()
-        // From the start of a word, so "cat" does not find "communication".
-        val parts = hay.split(' ', '-', '(', ',')
-        return words.all { w -> parts.any { it.startsWith(w) } }
+    private val parts by lazy {
+        // Also as students say it: "os", "dbms".
+        val short = initials(subject) + " " + initials(subject.replace("atabase", "ata base"))
+        "$subject $short $code $unit $type $year $by $course ${brief(course)} sem $sem semester $sem ${if (note) "notes study material" else "question paper"}".lowercase().split(' ', '-', '(', ',')
     }
+    /** From the start of a word, so "cat" does not find "communication". */
+    fun matches(words: List<String>): Boolean = words.all { w -> parts.any { it.startsWith(w) } }
 
     fun fields(): Map<String, Any> = mapOf(
         "note" to note, "subject" to subject, "code" to code, "course" to course, "sem" to sem,
         "type" to type, "year" to year, "size" to size, "uid" to uid, "by" to by, "unit" to unit,
     )
+}
+
+/** The same exam of the same subject, if somebody shared it already. */
+fun twin(p: Paper, all: List<Paper>): Paper? {
+    fun tidy(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
+    return if (p.note) null else all.find {
+        !it.note && it.year == p.year && it.base == p.base && (it.month == 0 || p.month == 0 || it.month == p.month) &&
+            (p.code.isNotEmpty() && it.code == p.code || tidy(it.subject) == tidy(p.subject))
+    }
 }
 
 fun thisYear(): Int = Calendar.getInstance().get(Calendar.YEAR)

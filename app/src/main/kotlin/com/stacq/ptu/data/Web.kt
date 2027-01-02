@@ -18,7 +18,7 @@ import org.json.JSONObject
 /** The server answered, but said no. */
 class Refused(val status: Int, message: String) : IOException(message)
 
-/** How many papers the Papers and Notes pages reach back. */
+/** How many papers are fetched when only the database can be asked. */
 const val MOST = 400
 
 /** Why a request got nowhere, in words a student can act on. */
@@ -56,9 +56,41 @@ object Web {
         c.inputStream.use { it.readBytes().decodeToString() }
     }
 
+    private suspend fun server(path: String, how: String): Pair<Int, String> = withContext(Dispatchers.IO) {
+        if (Files.base.isEmpty()) throw IOException("no file server")
+        val token = FirebaseAuth.getInstance().currentUser?.getIdToken(false)?.await()?.token ?: throw Refused(401, "signed out")
+        val c = (URL(Files.base + path).openConnection() as HttpURLConnection).apply {
+            requestMethod = how
+            connectTimeout = 6_000
+            readTimeout = 12_000
+            setRequestProperty("Authorization", "Bearer $token")
+        }
+        if (c.responseCode !in 200..299) throw Refused(c.responseCode, "code ${c.responseCode}")
+        c.responseCode to c.inputStream.use { it.readBytes().decodeToString() }
+    }
+
+    /** The list the file server keeps for everyone, with its tag. Null if it is still the one of [tag]. */
+    suspend fun list(tag: String): Pair<String, List<Paper>>? {
+        val (code, said) = server("/list?tag=$tag", "GET")
+        if (code == 204) return null
+        return withContext(Dispatchers.Default) {
+            try {
+                val o = JSONObject(said)
+                val all = o.getJSONArray("papers")
+                o.getString("tag") to (0 until all.length()).map { paper(all.getJSONObject(it)) }
+            } catch (e: org.json.JSONException) {
+                // A network that answers with a page of its own, such as one that wants a login.
+                throw IOException("not a list")
+            }
+        }
+    }
+
+    /** Has the file server look at these papers again. */
+    suspend fun told(ids: List<String>) { server("/list?ids=${ids.joinToString(",")}", "POST") }
+
     private suspend fun find(query: JSONObject, all: Boolean = false): List<Paper> {
         val rows = JSONArray(ask("runQuery", JSONObject().put("structuredQuery", query)))
-        return (0 until rows.length()).mapNotNull { rows.getJSONObject(it).optJSONObject("document") }.mapNotNull(::paper).filter { all || !it.hidden }
+        return (0 until rows.length()).mapNotNull { rows.getJSONObject(it).optJSONObject("document") }.mapNotNull(::read).filter { all || !it.hidden }
     }
 
     /** Everything one student has shared. */
@@ -156,7 +188,7 @@ object Web {
     fun text(s: String) = JSONObject().put("stringValue", s)
     fun number(n: Int) = JSONObject().put("integerValue", n.toString())
 
-    private fun paper(d: JSONObject): Paper? = try {
+    private fun read(d: JSONObject): Paper? = try {
         val f = d.getJSONObject("fields")
         fun s(k: String) = f.getJSONObject(k).getString("stringValue")
         fun n(k: String) = f.getJSONObject(k).getString("integerValue").toLong()

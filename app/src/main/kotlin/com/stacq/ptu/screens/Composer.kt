@@ -217,7 +217,7 @@ private fun Steps(open: Boolean, state: StacqState, library: Library, startSem: 
                 // Optional, so it is only asked when the subject had to be typed. Otherwise the last page offers it.
                 Ask.Code -> a !in said + found + given && Ask.Subject !in found
                 Ask.Type -> type.isEmpty()
-                Ask.Unit -> note == true && a !in said + given
+                Ask.Unit -> note == true && a !in said + found + given
                 Ask.Semester -> a !in said + found + given || sem > semesters(course)
                 else -> a !in said + found + given
             }
@@ -298,7 +298,21 @@ private fun Steps(open: Boolean, state: StacqState, library: Library, startSem: 
                 fileText = (if (state.files.photos(uris)) plural(uris.size, "photo") + ", " else "PDF, ") + sizeText(f.length())
                 file = f
                 forget()
-                if (Ask.entries.any { it > Ask.Pages && it < Ask.Review && it !in said }) {
+                // The very same file is here already: its details are known, and the last page says so.
+                val same = library.everyone().orEmpty().find { it.size == f.length() }
+                if (same != null && said.none { it in Ask.Kind..Ask.Semester }) {
+                    note = same.note
+                    subject = same.subject
+                    code = same.code
+                    lent = false
+                    year = same.year
+                    type = same.type
+                    part = same.part
+                    topic = same.topic
+                    course = same.course
+                    sem = same.sem
+                    found = Ask.entries.filter { it in Ask.Kind..Ask.Semester }.toSet()
+                } else if (Ask.entries.any { it > Ask.Pages && it < Ask.Review && it !in said }) {
                     looking = true
                     readCover(f, known(library.everyone().orEmpty(), lists.orEmpty()), state.course)?.let(::fill)
                 }
@@ -577,7 +591,18 @@ private fun Steps(open: Boolean, state: StacqState, library: Library, startSem: 
                             Fix("Course", courseName(p.course)) { go(Ask.Course) }
                             Fix("Semester", "Semester ${p.sem}") { go(Ask.Semester) }
                         }
-                        Next(if (edit == null) "Share" else if (saving) "Saving" else "Save changes", busy = saving) { finish() }
+                        val twin = if (edit == null) remember(p.subject, p.code, p.type, p.year, p.note, p.size) { library.everyone().orEmpty().let { all -> all.find { it.size == p.size && it.note == p.note } ?: twin(p, all) } } else null
+                        AnimatedVisibility(twin != null) {
+                            val t = remember { twin } ?: return@AnimatedVisibility
+                            Row(Modifier.padding(top = 12.dp).fillMaxWidth().clip(RoundedRectangle(20.dp)).background(c.ink.copy(alpha = 0.07f)).padding(horizontal = 14.dp, vertical = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                                Icon(Icons.warn, c.ink, 21.dp)
+                                Column(Modifier.weight(1f)) {
+                                    Label(if (t.size == p.size) "This file is already on Stacq" else "This paper is already on Stacq", Theme.type.strong.copy(fontSize = 15.sp))
+                                    Label("${t.subject}, ${t.detail}, from ${t.by}", Theme.type.small, c.ink.copy(alpha = 0.65f), maxLines = 2)
+                                }
+                            }
+                        }
+                        Next(if (edit == null && twin != null) "Share it anyway" else if (edit == null) "Share" else if (saving) "Saving" else "Save changes", busy = saving) { finish() }
                     }
 
                     Ask.Sending -> {

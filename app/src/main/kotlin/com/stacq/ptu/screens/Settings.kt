@@ -87,7 +87,7 @@ private enum class Part { Main, Profile, Course, Semester, Licences }
 private val frosts = listOf(0f, 0.35f, 1f)
 
 @Composable
-fun Settings(state: StacqState, files: Files, open: Boolean, front: Boolean, uploads: () -> Unit, close: () -> Unit) {
+fun Settings(state: StacqState, files: Files, open: Boolean, front: Boolean, uploads: () -> Unit, update: () -> Unit, close: () -> Unit) {
     val c = Theme.colors
     var part by remember { mutableStateOf(Part.Main) }
     LaunchedEffect(open) {
@@ -114,7 +114,7 @@ fun Settings(state: StacqState, files: Files, open: Boolean, front: Boolean, upl
             Icons.back, "Back", { if (p == Part.Main) close() else part = Part.Main },
         ) {
             when (p) {
-                Part.Main -> Main(state, files, open, uploads) { part = it }
+                Part.Main -> Main(state, files, open, uploads, update) { part = it }
                 Part.Profile -> {
                     Face(state, { cropping = it })
                     Rename(state) { part = Part.Main }
@@ -199,7 +199,7 @@ private fun Face(state: StacqState, crop: (Bitmap) -> Unit) {
 }
 
 @Composable
-private fun Main(state: StacqState, files: Files, open: Boolean, uploads: () -> Unit, go: (Part) -> Unit) {
+private fun Main(state: StacqState, files: Files, open: Boolean, uploads: () -> Unit, update: () -> Unit, go: (Part) -> Unit) {
     val c = Theme.colors
     val context = LocalContext.current
     // Outlives this page, which goes the moment the student is signed out.
@@ -250,7 +250,20 @@ private fun Main(state: StacqState, files: Files, open: Boolean, uploads: () -> 
         }
     }
     Section("About") {
-        Entry("Version", BuildConfig.VERSION_NAME)
+        val new = state.updater.found
+        var looking by remember(open) { mutableStateOf<String?>(null) }
+        if (new != null) Entry("Update to ${new.name}", "You have ${BuildConfig.VERSION_NAME}", onClick = update)
+        else Entry("Version", looking ?: BuildConfig.VERSION_NAME) {
+            looking = "Looking for a newer one"
+            life.launch {
+                looking = try {
+                    state.updater.look(asked = true)
+                    "${BuildConfig.VERSION_NAME}, the newest"
+                } catch (e: Problem) {
+                    "Could not check"
+                }
+            }
+        }
         Line()
         Entry("Licences", "") { go(Part.Licences) }
     }

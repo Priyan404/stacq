@@ -119,9 +119,13 @@ fun SemesterMenu(state: StacqState, now: Int, backdrop: Backdrop, pick: (Int) ->
 
 /** Every page that is not in the tab bar. */
 @Composable
-fun More(news: Int, backdrop: Backdrop, alerts: () -> Unit, tool: (Tool) -> Unit, uploads: () -> Unit, help: () -> Unit, settings: () -> Unit) =
+fun More(news: Int, version: String?, update: () -> Unit, backdrop: Backdrop, alerts: () -> Unit, tool: (Tool) -> Unit, uploads: () -> Unit, help: () -> Unit, settings: () -> Unit) =
     GlassPane(backdrop, Modifier.width(272.dp), 30.dp) {
         Column(Modifier.padding(7.dp)) {
+            if (version != null) {
+                Way(Icons.save, "Update to $version", update)
+                Divider()
+            }
             Way(Icons.bell, "Notifications", alerts, news)
             Divider()
             for (t in listOf(Tool.Department, Tool.Repeated, Tool.Find)) Way(t.icon, t.title, { tool(t) })

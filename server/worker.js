@@ -1,9 +1,14 @@
 // Stands between the app and the private Backblaze bucket. Every request must
 // carry a Firebase sign-in from a verified college account.
-//   GET    /f/{uid}/{id}   any student
+//   GET    /f/{uid}/{id}   any student, while the paper is listed and not hidden
 //   PUT    /f/{uid}/{id}   only that uid, PDF, once
 //   DELETE /f/{uid}/{id}   only that uid or whoever runs Stacq, takes the picture too
 //   GET, PUT /t/{uid}/{id} the same, for the small picture of its first page
+//   GET    /list           every paper, as one shared list (shelf.js)
+//   POST   /list?ids=a,b   these changed, look at them again
+// The newest app lies beside this as plain files: /Stacq.apk and /stacq.json.
+export { Shelf } from './shelf.js';
+
 const KINDS = {
   f: { max: 25_000_000, end: 'pdf', type: 'application/pdf', starts: (b) => new TextDecoder().decode(b.slice(0, 5)) === '%PDF-', keep: 'private, no-store' },
   t: { max: 400_000, end: 'jpg', type: 'image/jpeg', starts: (b) => new Uint8Array(b)[0] === 0xff && new Uint8Array(b)[1] === 0xd8, keep: 'private, max-age=31536000' },
@@ -18,7 +23,7 @@ export default {
     // The admin site is the only web page that may ask.
     const from = request.headers.get('Origin');
     if (!from || !env.SITE || from !== env.SITE) return answer(request, env, ctx);
-    const cors = { 'Access-Control-Allow-Origin': env.SITE, 'Access-Control-Allow-Headers': 'Authorization', 'Access-Control-Allow-Methods': 'GET, DELETE', 'Access-Control-Max-Age': '86400', Vary: 'Origin' };
+    const cors = { 'Access-Control-Allow-Origin': env.SITE, 'Access-Control-Allow-Headers': 'Authorization', 'Access-Control-Allow-Methods': 'GET, POST, DELETE', 'Access-Control-Max-Age': '86400', Vary: 'Origin' };
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
     const r = await answer(request, env, ctx);
     const out = new Response(r.body, r);
@@ -43,8 +48,54 @@ const passed = (r, kind, from) => {
   return new Response(r.body, { status: r.status, headers });
 };
 
+const shelf = (env, path, pass) => env.SHELF.get(env.SHELF.idFromName('papers'), { locationHint: 'apac' }).fetch('https://shelf' + path, { headers: { Authorization: pass } });
+
+/** Papers known to be open to everyone, for a few minutes, so that reading one does not ask for each part of it. */
+const seen = new Map();
+/** Whether this student may read a file: it is listed and not hidden, or it is their own, or they run Stacq. */
+async function shown(uid, id, who, pass, env) {
+  if (who.sub === uid || !env.SHELF) return true;
+  if (seen.get(uid + id) > Date.now()) return true;
+  let r;
+  try {
+    r = await shelf(env, '/check?id=' + id, pass);
+  } catch (e) {
+    console.error('check', e.message);
+  }
+  // Without an answer nobody is kept from studying.
+  if (!r || (!r.ok && r.status !== 404)) return true;
+  const p = r.ok ? await r.json() : null;
+  if (p?.uid === uid && !p.off) {
+    if (seen.size > 5000) seen.clear();
+    seen.set(uid + id, Date.now() + 5 * 60_000);
+    return true;
+  }
+  return !!p?.off && p.uid === uid && runs(who, pass, env);
+}
+
+/** The shared list, or a word that some of it changed. */
+async function listing(request, env) {
+  const pass = request.headers.get('Authorization'), who = await claims(pass, env);
+  if (!who) return reply(401, 'Sign in with a college account');
+  if (!env.SHELF) return reply(503, 'No list here');
+  const ask = new URL(request.url).searchParams;
+  try {
+    if (request.method === 'GET') return await shelf(env, '/list?tag=' + encodeURIComponent(ask.get('tag') ?? ''), pass);
+    if (request.method !== 'POST') return reply(405, 'Not allowed');
+    const ids = [...new Set((ask.get('ids') ?? '').split(','))];
+    if (ids.length > 50 || !ids.every((x) => /^[A-Za-z0-9]{20}$/.test(x))) return reply(400, 'Which papers?');
+    if (env.UPLOADS && !(await env.UPLOADS.limit({ key: `${who.sub}:list` })).success) return reply(429, 'Slow down');
+    for (const k of seen.keys()) if (ids.includes(k.slice(-20))) seen.delete(k);
+    return await shelf(env, '/told?ids=' + ids.join(), pass);
+  } catch (e) {
+    console.error('list', e.message);
+    return reply(503, 'No list now');
+  }
+}
+
 async function answer(request, env, ctx) {
   if (new URL(request.url).pathname === '/health') return health(env);
+  if (new URL(request.url).pathname === '/list') return listing(request, env);
   const path = new URL(request.url).pathname.match(/^\/([ft])\/([A-Za-z0-9]{1,128})\/([A-Za-z0-9]{20})$/);
   if (!path) return reply(404, 'Not found');
   const [, name, uid, id] = path;
@@ -62,9 +113,15 @@ async function answer(request, env, ctx) {
     const part = request.headers.get('Range')?.match(/^bytes=\d+-\d*$/)?.[0];
     const some = part ? { Range: part } : {};
     const key = slot(name, uid, id);
+    // Asked at the same time, so nobody waits longer for it.
+    const may = shown(uid, id, who, pass, env);
     const here = await near()?.match(new Request(key, { headers: some }));
+    const file = here ?? (await signed(env, 'GET', url, undefined, some));
+    if (!(await may)) {
+      await file.body?.cancel();
+      return reply(404, 'Not found');
+    }
     if (here) return passed(here, kind, 'near');
-    const file = await signed(env, 'GET', url, undefined, some);
     if (file.status === 404) return reply(404, 'Not found');
     if (!file.ok) return failed('get', file);
     const size = Number(file.headers.get('Content-Length'));
@@ -79,6 +136,9 @@ async function answer(request, env, ctx) {
     await Promise.all(['f', 't'].map((k) => near()?.delete(slot(k, uid, id))));
     await signed(env, 'DELETE', `${env.S3}/${uid}/${id}.jpg`);
     const gone = await signed(env, 'DELETE', url);
+    seen.delete(uid + id);
+    // The listing went first, so the shared list drops it too.
+    if (env.SHELF && ctx) ctx.waitUntil(shelf(env, '/told?ids=' + id, pass).catch((e) => console.error('told', e.message)));
     return gone.ok || gone.status === 404 ? reply(200, 'Deleted') : failed('delete', gone);
   }
   if (method === 'PUT') {
@@ -93,6 +153,7 @@ async function answer(request, env, ctx) {
     if (there.ok || there.status === 404) await there.body?.cancel();
     if (there.ok) return reply(409, 'Already there');
     if (there.status !== 404) return failed('look', there);
+    if (size > WHOLE && globalThis.FixedLengthStream) return through(request.body, size, kind, url, env);
     const body = await request.arrayBuffer();
     if (body.byteLength !== size) return reply(400, 'Incomplete');
     if (!kind.starts(body)) return reply(415, 'Wrong kind of file');
@@ -109,6 +170,39 @@ async function answer(request, env, ctx) {
     return reply(201, 'Saved');
   }
   return reply(405, 'Not allowed');
+}
+
+/** Above this a file is passed on as it arrives: several large ones at once would not fit in memory. */
+const WHOLE = 5_000_000;
+async function through(from, size, kind, url, env) {
+  const reader = from.getReader();
+  let first = new Uint8Array();
+  while (first.length < 8) {
+    const { value, done } = await reader.read();
+    if (done) return reply(400, 'Incomplete');
+    const both = new Uint8Array(first.length + value.length);
+    both.set(first);
+    both.set(value, first.length);
+    first = both;
+  }
+  if (!kind.starts(first.buffer)) {
+    await reader.cancel();
+    return reply(415, 'Wrong kind of file');
+  }
+  reader.releaseLock();
+  // Cuts the connection to storage off if less arrives than was announced, so no half file is ever stored.
+  const { readable, writable } = new FixedLengthStream(size);
+  const sent = (async () => {
+    const w = writable.getWriter();
+    await w.write(first);
+    w.releaseLock();
+    await from.pipeTo(writable);
+  })();
+  const [put, all] = await Promise.allSettled([signed(env, 'PUT', url, readable, { 'Content-Type': kind.type }), sent]);
+  if (put.status === 'fulfilled' && put.value.ok) return reply(201, 'Saved');
+  if (put.status === 'fulfilled') return failed('put', put.value);
+  console.error('through', put.reason?.message, all.reason?.message);
+  return reply(503, 'Interrupted');
 }
 
 /** Whether a student is in a list of the database. Asked with their own sign-in, so the worker needs no key of its own. Null if it cannot tell. */
@@ -144,7 +238,9 @@ async function health(env) {
     if (s) key = { read: s.capabilities.includes('readFiles'), write: s.capabilities.includes('writeFiles'), delete: s.capabilities.includes('deleteFiles'), bucket: !s.bucketName || env.S3.endsWith('/' + s.bucketName), prefix: !!s.namePrefix, region: s.s3ApiUrl === new URL(env.S3).origin };
     else key = { status: a.status };
   } catch { key = { status: 0 }; }
-  return Response.json({ storage: r.status === 404 && code === 'NoSuchKey' ? 'ok' : 'failing', status: r.status, code, key, near: { kept: !!kept, part: kept ? `${kept.status} ${cut}` : '', ms: close, far } });
+  let list = null;
+  try { list = await (await shelf(env, '/state', '')).json(); } catch { /* not there */ }
+  return Response.json({ list, storage: r.status === 404 && code === 'NoSuchKey' ? 'ok' : 'failing', status: r.status, code, key, near: { kept: !!kept, part: kept ? `${kept.status} ${cut}` : '', ms: close, far } });
 }
 
 async function failed(what, response) {

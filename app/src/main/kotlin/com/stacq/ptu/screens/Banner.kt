@@ -93,25 +93,43 @@ private enum class Coat(@DrawableRes val art: Int, val ground: Color, val ink: C
 
 private class Ad(val key: String, val coat: Coat, val over: String, val head: String, val act: String, val paper: Paper? = null, val go: () -> Unit)
 
-/** How long something shared counts as new here, and how many get a banner at once. */
+/** How long something shared counts as new here. */
 private const val NEW = 14L * 86_400_000
-private const val MOST = 3
 private const val STAY = 5200L
 /** How long the banners wait for the papers, so that any of them can be the first. */
 private const val WAIT = 900L
 
-/** The order of the banners: another one each time Stacq is opened. Turning the phone or changing tabs keeps it. */
+/** The order of the banners and the two papers on them: others each time the student comes to Home. */
 private object Turn {
     var seed by mutableIntStateOf(Random.nextInt())
-    var last: String? = null
+    var at = System.currentTimeMillis()
+    /** What came first last time, then the papers that were shown. */
+    var last: List<String>? = null
+
+    fun next(front: String) {
+        last = front.split(' ')
+        at = System.currentTimeMillis()
+        seed = Random.nextInt()
+    }
+}
+
+/**
+ * The one paper of [list] that gets a banner: any of the new ones, or of all if none is new, but not
+ * one of [last] time while there are others. One that was shared after [came] goes before all.
+ */
+internal fun pick(list: List<Paper>, seed: Int, last: List<String>, came: Long, now: Long): Paper? {
+    list.filter { it.at > came }.maxByOrNull { it.at }?.let { return it }
+    val new = list.filter { it.at > now - NEW }.ifEmpty { list }
+    // By id, so that one more in the list does not change which it is.
+    return new.filter { it.id !in last }.ifEmpty { new }.minByOrNull { Random(seed xor it.id.hashCode()).nextFloat() }
 }
 
 /** Where a banner stands in the order of [seed]. Each has a place of its own, so one that comes later does not move the others. The one that was first [last] time goes to the end. */
 internal fun place(key: String, seed: Int, last: String?): Float = Random(seed * 31 + key.hashCode()).nextFloat() + if (key == last) 1f else 0f
 
 /**
- * Banners that take turns at the top of home, in a new order each time. Whatever was shared lately
- * for this student gets one by itself; the others lead to what the app can do.
+ * Banners that take turns at the top of home, in a new order each time. One is a question paper and
+ * one is study material, never more; the others lead to what the app can do.
  */
 @Composable
 fun Banners(
@@ -132,24 +150,24 @@ fun Banners(
         value = all?.let { l -> withContext(Dispatchers.Default) { terms(state.course, l, listed).find { it.sem == sem }?.takeIf { it.all > 0 }?.let { it.all - it.have } } }
         if (all != null) counted = true
     }
-    val fresh = remember(all, own) {
-        val since = System.currentTimeMillis() - NEW
-        (own.orEmpty() + all.orEmpty()).distinctBy { it.id }.filter { it.at > since }.sortedByDescending { it.at }.take(MOST)
+    if (Turn.last == null) Turn.last = state.front.split(' ')
+    val fresh = remember(all, own, Turn.seed) {
+        val now = System.currentTimeMillis()
+        val here = (own.orEmpty() + all.orEmpty()).distinctBy { it.id }
+        here.partition { !it.note }.toList().mapNotNull { pick(it, Turn.seed, Turn.last.orEmpty(), Turn.at - 60_000, now) }
     }
-    if (Turn.last == null) Turn.last = state.front
     val next = buildList {
-        for (p in fresh) add(Ad(p.id, if (p.note) Coat.Notes else Coat.Paper, if (p.unit.isNotEmpty()) "New, ${p.unit}" else if (p.note) "New ${p.type.lowercase()}, ${ago(p.at)}" else "New, ${short(p.type)} ${p.year}", p.subject, if (p.note) "Read it" else "Open paper", p) { open(p) })
+        for (p in fresh) add(Ad(p.id, if (p.note) Coat.Notes else Coat.Paper, lead(p), p.subject, if (p.note) "Read it" else "Open paper", p) { open(p) })
         add(Ad("welcome", Coat.Welcome, "${greeting(hour)}, ${state.name.trim().substringBefore(' ')}", "Let’s learn together.", "Browse papers", go = papers))
         missing?.let { n ->
             add(Ad("missing", Coat.Missing, "Semester $sem", if (n == 0) "Every paper is here." else if (n == 1) "One paper still missing." else "$n papers still missing.", if (n == 0) "Have a look" else "See which", go = department))
         }
         add(Ad("find", Coat.Find, "Find in papers", "Search inside every paper.", "Try it", go = find))
         add(Ad("share", Coat.Share, "Help your juniors", "Got last year’s paper?", "Share it", go = share))
-    }.sortedBy { place(it.key, Turn.seed, Turn.last) }
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
-        Turn.last = state.front
-        Turn.seed = Random.nextInt()
-    }
+    }.sortedBy { place(it.key, Turn.seed, Turn.last?.firstOrNull()) }
+    // Changed while nobody sees it: as Stacq is left, and as another tab is opened.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { Turn.next(state.front) }
+    DisposableEffect(Unit) { onDispose { Turn.next(state.front) } }
 
     val d = LocalDensity.current
     val grown = d.fontScale.coerceIn(1f, 1.1f)
@@ -161,11 +179,20 @@ fun Banners(
     }
     // One column for both, so that what is inside arrives with the page only once.
     Column(modifier) {
-        if (ready) Turning(next, fresh, tall, grown, awake, gone) { state.front = it }
+        if (ready) key(Turn.seed) { Turning(next, fresh, tall, grown, awake, gone) { first -> state.front = (listOf(first) + fresh.map { it.id }).joinToString(" ") } }
         else {
             Box(Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(tall).pulse(RoundedRectangle(32.dp)))
             Spacer(Modifier.height(19.dp))
         }
+    }
+}
+
+private fun lead(p: Paper): String {
+    val new = System.currentTimeMillis() - p.at < NEW
+    return when {
+        p.unit.isNotEmpty() -> if (new) "New, ${p.unit}" else p.unit
+        p.note -> if (new) "New ${p.type.lowercase()}, ${ago(p.at)}" else p.type
+        else -> (if (new) "New, " else "") + "${short(p.type)} ${p.year}"
     }
 }
 
@@ -178,19 +205,16 @@ private fun Turning(next: List<Ad>, fresh: List<Paper>, tall: Dp, grown: Float, 
     val start = { n: Int -> n * 2000 }
     val pager = rememberPagerState(start(next.size)) { Int.MAX_VALUE / 4 }
     val keys = next.map { it.key }
-    var turn by remember { mutableIntStateOf(Turn.seed) }
-    LaunchedEffect(Turn.seed) { first(keys.first()) }
-    LaunchedEffect(keys, Turn.seed) {
+    LaunchedEffect(keys) {
+        first(keys.first())
         val before = ads.map { it.key }
-        val turned = turn != Turn.seed
-        if (before == keys && !turned) return@LaunchedEffect
-        turn = Turn.seed
+        if (before == keys) return@LaunchedEffect
         // The one on show stays where it is while the others are put in order around it.
-        val at = if (turned) 0 else keys.indexOf(before[pager.currentPage % before.size]).coerceAtLeast(0)
+        val at = keys.indexOf(before[pager.currentPage % before.size]).coerceAtLeast(0)
         ads = next
         pager.requestScrollToPage(start(keys.size) + at)
         // Something was shared just now: show it.
-        val new = if (turned) -1 else keys.indexOf(fresh.firstOrNull { it.id !in before && it.at > opened }?.id)
+        val new = keys.indexOf(fresh.firstOrNull { it.id !in before && it.at > opened }?.id)
         if (new >= 0) {
             delay(500)
             pager.animateScrollToPage(start(keys.size) + if (new < at) new + keys.size else new, animationSpec = tween(760, easing = Glide))

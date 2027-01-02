@@ -140,7 +140,8 @@ test('feedback is seen only by its writer and whoever runs Stacq', async () => {
   await assertFails(deleteDoc(doc(db('b'), at)));
   await assertSucceeds(getDocs(query(collection(db('a'), 'feedback'), where('uid', '==', 'a'))));
   await seed('admins/b', { on: true });
-  await assertSucceeds(getDocs(collection(db('b'), 'feedback')));
+  await assertFails(getDocs(collection(db('b'), 'feedback')));
+  await assertSucceeds(getDocs(collection(google('b'), 'feedback')));
   await assertSucceeds(deleteDoc(doc(db('a'), at)));
 });
 

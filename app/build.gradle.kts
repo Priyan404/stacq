@@ -21,8 +21,8 @@ android {
         targetSdk = 37
         // The Cloudflare file server. Empty until it is deployed.
         buildConfigField("String", "FILES", "\"${providers.gradleProperty("stacq.files").getOrElse("")}\"")
-        versionCode = 34
-        versionName = "3.4"
+        versionCode = 35
+        versionName = "3.5"
         // Real phones, and the test phone on a computer.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
@@ -75,4 +75,6 @@ dependencies {
     // Scans paper with the camera.
     implementation(libs.scanner)
     testImplementation(libs.junit)
+    // Android's own is only a shell in tests.
+    testImplementation(libs.json)
 }

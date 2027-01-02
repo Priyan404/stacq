@@ -125,7 +125,7 @@ service cloud.firestore {
 
     // Problems, ideas and ratings. Seen by whoever runs Stacq, and by the student who wrote them.
     match /feedback/{id} {
-      allow read, delete: if runs() || student() && resource.data.uid == me();
+      allow read, delete: if boss() || student() && resource.data.uid == me();
       allow create: if student() && id.matches('.+_[0-9]{13}') && id.split('_')[0] == me()
         && request.resource.data.keys().hasOnly(['uid', 'kind', 'stars', 'text', 'app', 'phone', 'at'])
         && request.resource.data.keys().hasAll(['uid', 'kind', 'stars', 'text', 'app', 'phone', 'at'])

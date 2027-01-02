@@ -111,6 +111,11 @@ const reason = (e) => e.code === 'permission-denied' ? 'Not allowed. Sign in aga
 
 const file = async (p, kind, how) => fetch(`${config.files}/${kind}/${p.uid}/${p.id}`, { ...how, headers: { Authorization: 'Bearer ' + await auth.currentUser.getIdToken() } });
 
+/** Has the list that every phone reads look at these papers again. If that fails it does so by itself within half a day. */
+const told = async (papers) => {
+  for (let i = 0; i < papers.length; i += 50) try { await fetch(`${config.files}/list?ids=${papers.slice(i, i + 50).map((p) => p.id)}`, { method: 'POST', headers: { Authorization: 'Bearer ' + await auth.currentUser.getIdToken() } }); } catch { /* as said above */ }
+};
+
 async function remove(papers) {
   const many = papers.length > 1;
   if (await ask(many ? `Remove ${papers.length} files?` : `Remove ${papers[0].subject}?`, 'This deletes the file for everyone and cannot be undone. To only take it out of sight, hide it instead.', 'Remove') === null) return;
@@ -142,6 +147,7 @@ const setHidden = (papers, to) => change(papers.length > 1 ? `${papers.length} f
     await b.commit();
     for (const p of some) Object.assign(p, to ? { hidden: true } : { hidden: false, flags: KEPT });
   }
+  await told(papers);
   chosen.clear();
 });
 
@@ -151,7 +157,7 @@ const keep = (p, all) => change('Kept. Its reports are cleared.', async () => {
   for (const r of all) b.delete(doc(db, 'reports', r.id));
   write(b, null, p ? 'Kept' : 'Cleared reports', p ? `${named(p)}, after ${s(all.length, 'report')}` : 'for a file that is already gone');
   await b.commit();
-  if (p) Object.assign(p, { hidden: false, flags: KEPT });
+  if (p) { Object.assign(p, { hidden: false, flags: KEPT }); await told([p]); }
   const ids = new Set(all.map((r) => r.id));
   data.reports = data.reports.filter((r) => !ids.has(r.id));
 });
@@ -310,7 +316,7 @@ async function open(p) {
   const check = () => { save.disabled = !good() || keys.every((k) => d[k] === (p[k] ?? '')); };
   const fields = el('form', { className: 'form', onsubmit: (e) => { e.preventDefault(); change('Details corrected', async () => {
     const v = Object.fromEntries(keys.map((k) => [k, d[k]])); v.subject = v.subject.trim(); v.unit = d.note ? v.unit.trim().replace(/\s+/g, ' ') : ''; v.code = v.code.toUpperCase().replace(/[^A-Z0-9]/g, '');
-    const b = writeBatch(db); b.update(doc(db, 'papers', p.id), v); write(b, null, 'Corrected', `${named(p)} to ${v.subject}, ${label(v)}, ${short(v.course)}`); await b.commit(); Object.assign(p, v);
+    const b = writeBatch(db); b.update(doc(db, 'papers', p.id), v); write(b, null, 'Corrected', `${named(p)} to ${v.subject}, ${label(v)}, ${short(v.course)}`); await b.commit(); Object.assign(p, v); await told([p]);
   }).then((ok) => ok && side.close()); } });
   const form = () => fields.replaceChildren(
     el('label', { className: 'wide' }, 'Subject', inp('subject', { maxLength: 60, required: true, list: 'known' })), el('datalist', { id: 'known' }, known.map((value) => el('option', { value }))),

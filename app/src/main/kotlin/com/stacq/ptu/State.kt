@@ -38,6 +38,9 @@ class Upload(var paper: Paper, val file: File) {
     var progress by mutableFloatStateOf(0f)
     var problem by mutableStateOf<String?>(null)
     var done by mutableStateOf(false)
+    /** The file itself has arrived; only the list does not have it yet. */
+    var stored = false
+    var tries = 0
 
     /** True while its own page is open, which then does the telling. */
     var watched by mutableStateOf(true)
@@ -59,6 +62,7 @@ fun due(now: Long, first: Long, opens: Int, asked: Long, opensThen: Int, answere
  */
 class StacqState(private val prefs: SharedPreferences, val files: Files, val auth: Auth = Auth()) {
     private val scope = MainScope()
+    val updater = com.stacq.ptu.data.Updater(files.context, prefs)
     val thumbs = Thumbs(files)
 
     /** Subjects opened lately, which the feed leans towards. */
@@ -108,14 +112,22 @@ class StacqState(private val prefs: SharedPreferences, val files: Files, val aut
     }
 
     fun retry(u: Upload) {
-        // A new name, in case the first try got as far as storing the file.
-        u.paper = u.paper.copy(id = library?.newId() ?: return)
-        send(u)
+        if (u.problem != null) send(u)
     }
 
     fun drop(u: Upload, keepFile: Boolean = false) {
         uploads = uploads - u
         if (!keepFile) u.file.delete()
+        // Nobody could find what was stored of it. But it may have been listed after all.
+        val to = library
+        if (!u.done && u.problem != null && u.tries > 0 && to != null) scope.launch {
+            // What made it fail may last a while.
+            for (wait in listOf(0L, 5_000L, 20_000L, 60_000L, 300_000L)) try {
+                kotlinx.coroutines.delay(wait)
+                if (!to.listed(u.paper)) files.delete(u.paper)
+                break
+            } catch (_: Problem) {}
+        }
     }
 
     private fun send(u: Upload) {
@@ -124,13 +136,18 @@ class StacqState(private val prefs: SharedPreferences, val files: Files, val aut
         u.progress = 0f
         scope.launch {
             try {
-                files.put(u.file, u.paper.uid, u.paper.id) { u.progress = it }
-                thumbs.share(u.file, u.paper.uid, u.paper.id)
+                val again = u.tries++ > 0
+                if (!u.stored) {
+                    files.put(u.file, u.paper.uid, u.paper.id, again) { u.progress = it }
+                    u.stored = true
+                    thumbs.share(u.file, u.paper.uid, u.paper.id)
+                }
+                u.progress = 1f
                 try {
-                    to.publish(u.paper)
-                } catch (e: Problem) {
+                    to.publish(u.paper, again)
+                } catch (e: com.stacq.ptu.data.Denied) {
                     // Do not leave a file nobody can find.
-                    try { files.delete(u.paper) } catch (_: Problem) {}
+                    try { files.delete(u.paper); u.stored = false } catch (_: Problem) {}
                     throw e
                 }
                 u.done = true
@@ -183,7 +200,7 @@ class StacqState(private val prefs: SharedPreferences, val files: Files, val aut
 
     var look by mutableStateOf(Look.entries[prefs.getInt("look", 0)]); private set
     var frost by mutableFloatStateOf(prefs.getFloat("frost", 0.35f)); private set
-    /** The banner that came first when Stacq was last opened, so that another one does next time. */
+    /** The banner that came first last time and the papers on banners then, so that others do next time. */
     var front: String
         get() = prefs.getString("front", "").orEmpty()
         set(key) = prefs.edit { putString("front", key) }
@@ -237,9 +254,8 @@ class StacqState(private val prefs: SharedPreferences, val files: Files, val aut
             // Before the library, which is what the pages watch.
             bank = if (key.isEmpty()) null else Bank(auth.user!!.uid, files, files.bank)
             office = if (key.isEmpty()) null else Office(auth.user!!.uid, course, prefs)
-            library = if (key.isEmpty()) null else Library(auth.user!!.uid, course, files.kept, ::tell)
+            library = if (key.isEmpty()) null else Library(auth.user!!.uid, course, files.kept, ::tell).also { it.start() }
         }
-        library?.watch(sem)
     }
 
     /** Call after any sign-in step, and on launch to pick up changes made elsewhere. */
@@ -310,9 +326,10 @@ class StacqState(private val prefs: SharedPreferences, val files: Files, val aut
         scope.launch {
             try {
                 to.sign(called)
-                signing = false
             } catch (_: Problem) {
-                // Left for the next time the app opens.
+                // Left for the next time the list changes.
+            } finally {
+                signing = false
             }
         }
     }

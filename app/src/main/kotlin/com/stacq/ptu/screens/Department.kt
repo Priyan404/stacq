@@ -80,7 +80,6 @@ fun Department(state: StacqState, library: Library, startSem: Int, front: Boolea
     LaunchedEffect(course, office) {
         launch { quietly { listed = office?.list(course).orEmpty() } }
         launch { quietly { wants = office?.wants(course).orEmpty() } }
-        if (library.full) launch { quietly { far = library.of(course) } }
     }
     LaunchedEffect(said) {
         if (said != null) {
@@ -89,7 +88,8 @@ fun Department(state: StacqState, library: Library, startSem: Int, front: Boolea
         }
     }
     val known = library.everyone()
-    val papers = far ?: known?.filter { it.course == course || it.course == EVERYONE }
+    LaunchedEffect(course, known) { quietly { far = library.of(course) } }
+    val papers = far ?: known?.filter { it.course == course || it.course == EVERYONE }?.map { it.placed(course) }
     val terms = remember(papers, listed, course) { terms(course, papers.orEmpty(), listed) }
     LaunchedEffect(course) { sem = sem.coerceAtMost(semesters(course)) }
     val term = terms[(sem - 1).coerceIn(terms.indices)]

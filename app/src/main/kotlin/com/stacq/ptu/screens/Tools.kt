@@ -55,7 +55,6 @@ class Asking(val subjects: List<Subject>?, val groups: Map<String, List<Repeat>>
 @Composable
 fun rememberAsking(state: StacqState, library: Library, sem: Int): Asking {
     val bank = state.bank
-    LaunchedEffect(library, sem) { library.watch(sem) }
     val papers = library.papers(sem)?.filter { !it.note }
     val ids = papers?.map { it.id }
     var loaded by remember(sem) { mutableStateOf(false) }

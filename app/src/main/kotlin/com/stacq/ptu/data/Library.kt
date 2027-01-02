@@ -1,16 +1,13 @@
 package com.stacq.ptu.data
 
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.ListenerRegistration
-import com.google.firebase.firestore.MetadataChanges
-import androidx.compose.runtime.mutableStateSetOf
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
@@ -24,7 +21,6 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeout
@@ -41,86 +37,58 @@ private fun DocumentSnapshot.paper(): Paper? = try {
     null
 }
 
+/** As the shared list and the copy on the phone write it. */
+internal fun paper(o: JSONObject) = Paper(
+    o.getString("id"), o.getBoolean("note"), o.getString("subject"), o.getString("code"), o.getString("course"), o.getInt("sem"),
+    o.getString("type"), o.getInt("year"), o.getLong("size"), o.getString("uid"), o.getString("by"), o.getLong("at"), unit = o.optString("unit"),
+)
+
+/** Not accepted, and another try would not be either. */
+class Denied(said: String, val status: Int) : Problem(said)
+
 /** What this student did, for their own list of notifications. */
 enum class Did(val words: String) {
     Shared("Shared with everyone"), Edited("Changes saved"), Removed("Deleted for everyone"),
     Saved("Added to Saved"), Unsaved("Taken out of Saved"), Downloaded("Saved to Downloads"),
 }
 
-/** Live lists from Firestore. It keeps its own copy on the phone, so they also open offline. */
+/**
+ * What everyone has shared. The file server keeps one list for all phones, so opening Stacq does not
+ * read the database; if that server is down, the database is asked directly. A copy stays on the phone.
+ */
 class Library(private val uid: String, private val course: String, private val kept: File, val tell: (Did, Paper) -> Unit) {
     private val db = FirebaseFirestore.getInstance()
-    private val listeners = mutableMapOf<Int, ListenerRegistration>()
-    private val bySem = mutableStateMapOf<Int, List<Paper>>()
     var saved by mutableStateOf<List<Paper>>(emptyList()); private set
     private val savedListener = db.collection("users/$uid/saved").addSnapshotListener { s, _ ->
         if (s != null) saved = s.documents.mapNotNull { it.paper()?.placed(course) }.sortedByDescending { it.at }
     }
-
-    /** Null until the first answer. An empty answer from an offline phone is not an answer. */
-    fun papers(sem: Int): List<Paper>? = bySem[sem]
-
     private val scope = MainScope()
-    /** Semesters the live connection has confirmed. */
-    private val sure = mutableStateSetOf<Int>()
+
+    /** As the server tells it, and the same with each subject in the semester where this course has it. */
+    private var raw: List<Paper>? = null
+    private var feed by mutableStateOf<List<Paper>?>(null)
+    private val sems by derivedStateOf { feed.orEmpty().filter { it.course == course || it.course == EVERYONE }.groupBy { it.sem } }
+
+    /** Null until the first answer. */
+    fun papers(sem: Int): List<Paper>? = if (feed == null) null else sems[sem].orEmpty()
 
     /** Why nothing has arrived yet, once a try has failed. */
     var trouble by mutableStateOf<String?>(null); private set
 
-    /** Asks at once over the web, and listens for changes. Whichever answers first fills the page. */
-    fun watch(sem: Int) {
-        if (sem in listeners || !scope.isActive) return
-        val courses = listOf(course, EVERYONE)
-        // First-year subjects are taught in either semester, depending on the branch.
-        val sems = if (sem <= 2) listOf(1, 2) else listOf(sem)
-        listeners[sem] = db.collection("papers").whereIn("sem", sems).whereIn("course", courses).limit(500)
-            // Without the metadata changes, "still empty, and now certain" is never announced.
-            .addSnapshotListener(MetadataChanges.INCLUDE) { s, e ->
-                if (e != null) {
-                    // Firestore gives up after an error, so ask again.
-                    android.util.Log.w("Stacq", "papers: ${e.code}")
-                    listeners.remove(sem)?.remove()
-                    sure -= sem
-                    scope.launch {
-                        delay(5000)
-                        watch(sem)
-                    }
-                } else if (s != null && (!s.metadata.isFromCache || sem !in bySem && !s.isEmpty)) {
-                    val list = s.documents.mapNotNull { it.paper()?.placed(course) }.filter { it.sem == sem && !it.hidden }.sortedByDescending { it.at }
-                    if (s.metadata.isFromCache && list.isEmpty()) return@addSnapshotListener
-                    if (!s.metadata.isFromCache) sure += sem
-                    trouble = null
-                    bySem[sem] = list
-                }
-            }
-        scope.launch {
-            while (sem in listeners && sem !in sure) {
-                // What was kept from last time fills the page while the web answers.
-                if (sem !in bySem) feed?.filter { it.sem == sem && it.course in courses }?.ifEmpty { null }?.let { bySem[sem] = it }
-                val wait = try {
-                    refresh()
-                    // Every read counts towards the free daily limit, so ask again only for what the list may lack.
-                    val all = feed.orEmpty()
-                    val list = all.filter { it.sem == sem && it.course in courses }
-                    if (sem !in sure) bySem[sem] = list
-                    trouble = null
-                    60_000L
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    android.util.Log.w("Stacq", "web: ${e.javaClass.simpleName}: ${e.message}")
-                    trouble = why(e)
-                    2_000L
-                }
-                delay(wait)
-            }
+    /** Keeps the list up to date for as long as it is being looked at. */
+    suspend fun stay() {
+        while (true) {
+            refresh()
+            delay(90_000)
         }
     }
+
+    fun start() = scope.launch { refresh() }
 
     /** What others shared in this student's semester during the last 30 days. */
     fun news(sem: Int): List<Paper> {
         val since = System.currentTimeMillis() - 30L * 86_400_000
-        return bySem[sem].orEmpty().filter { it.uid != uid && it.at > since }.take(20)
+        return papers(sem).orEmpty().filter { it.uid != uid && it.at > since }.take(20)
     }
 
     fun isSaved(p: Paper) = saved.any { it.id == p.id }
@@ -140,20 +108,57 @@ class Library(private val uid: String, private val course: String, private val k
         throw e
     } catch (e: Exception) {
         android.util.Log.w("Stacq", "web: ${e.javaClass.simpleName}: ${e.message}")
-        throw Problem(why(e))
+        // A lost connection leaves open whether it was done. Only this is a clear no.
+        throw if (e is Refused && e.status in listOf(400, 403, 404)) Denied(why(e), e.status) else Problem(why(e))
     }
 
-    suspend fun publish(new: Paper) {
-        web { Web.publish(new) }
-        val p = new.placed(course)
-        // Shown at once, before the live list hears of it.
-        val now = bySem[p.sem].orEmpty()
-        if (p.course == course && now.none { it.id == p.id }) bySem[p.sem] = listOf(p) + now
-        feed = listOf(p) + feed.orEmpty().filter { it.id != p.id }
-        keep()
-        shared = shared?.let { listOf(new) + it }
-        tell(Did.Shared, p)
+    /** The same for something a blocked student may not do, who is then told so. */
+    private suspend fun write(work: suspend () -> Unit) = try {
+        web(work)
+    } catch (e: Denied) {
+        val blocked = e.status == 403 && try { web { Web.get("blocked/$uid") } != null } catch (_: Problem) { false }
+        throw if (blocked) Denied("You cannot share files at the moment. To ask why, use Report a problem.", 403) else e
     }
+
+    /** Changes made on this phone that the shared list may not know of yet. Null is a paper taken down. */
+    private val mine = HashMap<String, Paper?>()
+
+    private fun put(list: List<Paper>) {
+        val now = if (mine.isEmpty()) list else (list.filter { it.id !in mine } + mine.values.filterNotNull()).sortedByDescending { it.at }
+        raw = now
+        feed = now.map { it.placed(course) }
+        keep()
+    }
+
+    /** Shows a change at once, and tells the server to look at those papers again so that everyone sees it. */
+    private fun changed(what: Map<String, Paper?>) {
+        mine += what
+        put(raw.orEmpty())
+        scope.launch {
+            for (some in what.keys.chunked(50)) for (wait in listOf(2_000L, 8_000L, 30_000L, 70_000L, 0L)) try {
+                Web.told(some)
+                one.withLock { for (id in some) if (mine[id] === what[id]) mine -= id }
+                // The next answer may already be the changed one.
+                at = 0
+                break
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("Stacq", "told: ${e.javaClass.simpleName}: ${e.message}")
+                delay(wait)
+            }
+        }
+    }
+
+    /** [again] is another try, and the one before may have arrived after all. */
+    suspend fun publish(new: Paper, again: Boolean = false) {
+        if (!again || !listed(new)) write { Web.publish(new) }
+        changed(mapOf(new.id to new))
+        shared = shared?.let { l -> listOf(new) + l.filter { it.id != new.id } }
+        tell(Did.Shared, new)
+    }
+
+    suspend fun listed(p: Paper): Boolean = web { Web.get("papers/${p.id}") } != null
 
     /** What this student has shared. Null until it has been asked for and has arrived. */
     var shared by mutableStateOf<List<Paper>?>(null); private set
@@ -163,32 +168,23 @@ class Library(private val uid: String, private val course: String, private val k
     }
 
     suspend fun edit(new: Paper) {
-        web { Web.edit(listOf(new)) }
-        val p = new.placed(course)
-        for ((sem, list) in bySem.toMap()) if (list.any { it.id == p.id }) bySem[sem] = list.filter { it.id != p.id }
-        if (!p.hidden && (p.course == course || p.course == EVERYONE)) bySem[p.sem]?.let { bySem[p.sem] = (it + p).sortedByDescending { x -> x.at } }
-        feed = feed?.map { if (it.id == p.id) p else it }
-        keep()
-        shared = shared?.map { if (it.id == p.id) new else it }
-        tell(Did.Edited, p)
+        write { Web.edit(listOf(new)) }
+        changed(mapOf(new.id to new.takeIf { !it.hidden }))
+        shared = shared?.map { if (it.id == new.id) new else it }
+        tell(Did.Edited, new)
     }
 
     /** Puts the student's present name on everything they have shared. */
     suspend fun sign(name: String) {
-        web { Web.edit(Web.mine(uid)) }
-        fun List<Paper>.signed() = map { if (it.uid == uid) it.copy(by = name) else it }
-        for ((sem, list) in bySem.toMap()) bySem[sem] = list.signed()
-        feed = feed?.signed()
-        keep()
-        shared = shared?.signed()
+        write { Web.edit(Web.mine(uid)) }
+        changed(raw.orEmpty().filter { it.uid == uid }.associate { it.id to it.copy(by = name) })
+        shared = shared?.map { it.copy(by = name) }
     }
 
     suspend fun remove(p: Paper) {
         send { db.document("papers/${p.id}").delete().await() }
-        feed = feed?.filter { it.id != p.id }
-        keep()
+        changed(mapOf(p.id to null))
         shared = shared?.filter { it.id != p.id }
-        bySem[p.sem]?.let { bySem[p.sem] = it.filter { x -> x.id != p.id } }
         tell(Did.Removed, p)
     }
 
@@ -199,17 +195,20 @@ class Library(private val uid: String, private val course: String, private val k
             try {
                 // The first report of a student also counts on the paper itself.
                 db.batch().set(at, said).update(db.document("papers/${p.id}"), "flags", FieldValue.increment(1)).commit().await()
+                // Enough of them put it out of sight, for everyone.
+                scope.launch { try { Web.told(listOf(p.id)) } catch (_: java.io.IOException) {} }
             } catch (e: com.google.firebase.firestore.FirebaseFirestoreException) {
                 if (e.code != com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED) throw e
                 at.set(said).await()
             }
         }
 
-    private var feed by mutableStateOf<List<Paper>?>(null)
-    private var feedAt = 0L
+    /** Which list this is, so that the server sends it only when it is another one. */
+    private var tag = ""
+    private var at = 0L
     private var wholeAt = 0L
-    /** The latest the server has told of, by its own clock; a phone's clock may be wrong. */
-    private var seen = 0L
+    /** Made by asking the database directly, which gives only the newest. */
+    private var short = false
     private val writing = Dispatchers.IO.limitedParallelism(1)
     private val one = Mutex()
 
@@ -219,9 +218,11 @@ class Library(private val uid: String, private val course: String, private val k
             val o = JSONObject(kept.readText())
             if (o.getString("uid") == uid) {
                 val list = o.getJSONArray("papers")
-                feed = (0 until list.length()).map { paper(list.getJSONObject(it)).placed(course) }
+                raw = (0 until list.length()).map { paper(list.getJSONObject(it)) }
+                feed = raw?.map { it.placed(course) }
                 wholeAt = o.getLong("at")
-                seen = o.getLong("seen")
+                tag = o.optString("tag")
+                short = tag.isEmpty()
             }
         } catch (_: IOException) {
         } catch (_: JSONException) {
@@ -229,79 +230,87 @@ class Library(private val uid: String, private val course: String, private val k
     }
 
     /** Everything known here, from every course and semester. Null until something has answered. */
-    fun everyone(): List<Paper>? {
-        val here = bySem.values.flatten()
-        if (feed == null && here.isEmpty()) return null
-        // The live lists know better: what is missing from one of them has been taken down.
-        val old = feed.orEmpty().filter { it.sem !in sure || it.course != course && it.course != EVERYONE }
-        return (here + old).distinctBy { it.id }
-    }
+    fun everyone(): List<Paper>? = feed
 
     /** The list here holds only the newest, so once that is full it may lack older ones. */
-    val full get() = feed.orEmpty().size >= MOST
+    private val full get() = short && raw.orEmpty().size >= MOST
 
-    /** All papers of one course, straight from the server. */
-    suspend fun of(name: String): List<Paper> =
-        if (name == course) { refresh(); everyone().orEmpty().filter { it.course == course || it.course == EVERYONE } } else web { Web.course(listOf(name, EVERYONE)) }.map { it.placed(name) }
+    /** All papers of one course, each where that course has it. */
+    suspend fun of(name: String): List<Paper> {
+        if (!full) refresh()
+        return (if (full) web { Web.course(listOf(name, EVERYONE)) } else raw.orEmpty().filter { it.course == name || it.course == EVERYONE }).map { it.placed(name) }
+    }
 
-    /** Fetches what is new everywhere, unless that was done a moment ago. Every few days it starts over, to notice what was taken down. */
-    suspend fun refresh() = one.withLock { fetch() }
-
-    private suspend fun fetch() {
-        while (feed == null || System.currentTimeMillis() - feedAt > 60_000) try {
-            val now = System.currentTimeMillis()
-            val fresh = feed == null || now - wholeAt !in 0..3 * 86_400_000L
-            val got = Web.newest(if (fresh) 0 else seen)
-            // All of the student's own course is kept, however much is shared elsewhere.
-            val own = if (fresh && got.size >= MOST) Web.course(listOf(course, EVERYONE)) else emptyList()
-            val (mine, others) = (if (fresh) got + own else got + feed.orEmpty()).distinctBy { it.id }.sortedByDescending { it.at }.partition { it.course == course || it.course == EVERYONE }
-            val list = (mine.map { it.placed(course) } + others.take(MOST)).sortedByDescending { it.at }
-            if (fresh) wholeAt = now
-            feed = list
-            feedAt = now
-            seen = maxOf(if (fresh) 0 else seen, got.maxOfOrNull { it.at } ?: 0)
+    /** Fetches what is new, unless that was done a moment ago. Without internet it goes on trying. */
+    suspend fun refresh() = one.withLock {
+        var wait = 2_000L
+        while (raw == null || System.currentTimeMillis() - at !in 0..30_000) try {
+            fetch()
             trouble = null
-            keep()
-            return
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            android.util.Log.w("Stacq", "feed: ${e.javaClass.simpleName}: ${e.message}")
+            android.util.Log.w("Stacq", "list: ${e.javaClass.simpleName}: ${e.message}")
             trouble = why(e)
-            delay(3000)
+            delay(wait)
+            wait = (wait * 2).coerceAtMost(20_000)
         }
     }
 
+    private suspend fun fetch() {
+        val now = System.currentTimeMillis()
+        try {
+            val got = Web.list(tag)
+            if (got != null) {
+                tag = got.first
+                wholeAt = now
+                short = false
+                put(got.second)
+            }
+            wholeAt = now
+        } catch (e: IOException) {
+            if (raw != null && now - wholeAt in 0..600_000) throw e
+            android.util.Log.w("Stacq", "shared list: ${e.message}")
+            direct(now)
+        }
+        at = now
+    }
+
+    /** Without the file server. Every paper read this way counts towards the day's free limit, so only what is new is asked for. */
+    private suspend fun direct(now: Long) {
+        val fresh = raw == null || now - wholeAt !in 0..3 * 86_400_000L
+        val got = Web.newest(if (fresh) 0 else raw.orEmpty().maxOfOrNull { it.at } ?: 0)
+        // All of the student's own course is kept, however much is shared elsewhere.
+        val own = if (fresh && got.size >= MOST) Web.course(listOf(course, EVERYONE)) else emptyList()
+        if (fresh) short = true
+        wholeAt = now
+        tag = ""
+        put((got + if (fresh) own else raw.orEmpty()).distinctBy { it.id }.sortedByDescending { it.at })
+    }
+
     private fun keep() {
-        val list = feed ?: return
-        val whole = wholeAt
-        val last = seen
+        val list = raw ?: return
+        val o = JSONObject().put("uid", uid).put("at", wholeAt).put("tag", tag)
         scope.launch(writing) {
             try {
-                val all = JSONArray(list.map { JSONObject(it.fields()).put("id", it.id).put("at", it.at) })
-                kept.writeText(JSONObject().put("uid", uid).put("at", whole).put("seen", last).put("papers", all).toString())
+                o.put("papers", JSONArray(list.map { JSONObject(it.fields()).put("id", it.id).put("at", it.at) }))
+                // Never half a list, should the phone give up in the middle.
+                val part = File("${kept.path}.new")
+                part.writeText(o.toString())
+                part.renameTo(kept)
             } catch (e: IOException) {
                 android.util.Log.w("Stacq", "keep: ${e.message}")
             }
         }
     }
 
-    private fun paper(o: JSONObject) = Paper(
-        o.getString("id"), o.getBoolean("note"), o.getString("subject"), o.getString("code"), o.getString("course"), o.getInt("sem"),
-        o.getString("type"), o.getInt("year"), o.getLong("size"), o.getString("uid"), o.getString("by"), o.getLong("at"), unit = o.optString("unit"),
-    )
-
     /** Someone took this down since the list was fetched. */
     fun forget(p: Paper) {
-        feed = feed?.filter { it.id != p.id }
-        keep()
-        bySem[p.sem]?.let { bySem[p.sem] = it.filter { x -> x.id != p.id } }
+        changed(mapOf(p.id to null))
     }
 
     fun close() {
         scope.cancel()
-        listeners.values.forEach { it.remove() }
-        listeners.clear()
         savedListener.remove()
     }
 

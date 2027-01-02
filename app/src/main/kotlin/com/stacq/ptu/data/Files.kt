@@ -41,7 +41,7 @@ class Gone : Problem("This has been taken down.")
 class Stumble(said: String) : Problem(said)
 
 /** Moves PDFs between the phone and the file server, which checks who is asking. */
-class Files(private val context: Context) {
+class Files(val context: Context) {
     companion object {
         /** Debug builds may point this at a server on the developer's computer. */
         var base: String = BuildConfig.FILES
@@ -213,8 +213,10 @@ class Files(private val context: Context) {
         }
     }
 
-    suspend fun put(file: File, uid: String, id: String, progress: (Float) -> Unit) = net {
-        var tries = 0
+    /** [again] is another try with a file that may have arrived already. */
+    suspend fun put(file: File, uid: String, id: String, again: Boolean = false, progress: (Float) -> Unit) = net {
+        var tries = if (again) 1 else 0
+        val most = tries + 3
         while (true) try {
             val c = open(uid, id, "PUT")
             c.doOutput = true
@@ -224,9 +226,10 @@ class Files(private val context: Context) {
             // "Already there" after a dropped try means that try had arrived.
             if (tries == 0 || c.responseCode != 409) check(c)
             break
-        } catch (e: IOException) {
+        } catch (e: Exception) {
+            if (e !is IOException && e !is Stumble) throw e
             android.util.Log.w("Stacq", "put: ${e.javaClass.simpleName}: ${e.message}")
-            if (++tries == 3) throw e
+            if (++tries == most) throw e
             delay(tries * 1000L)
         }
         file.copyTo(File(dir, "$id.pdf"), overwrite = true)

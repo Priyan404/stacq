@@ -146,7 +146,9 @@ import com.stacq.ptu.Upload
 import com.stacq.ptu.ui.Glide
 import com.stacq.ptu.ui.pulse
 import kotlinx.coroutines.Dispatchers
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val tabs = listOf(
@@ -156,7 +158,7 @@ private val tabs = listOf(
     GlassTab("Saved", Icons.saved, Icons.savedOn),
 )
 
-private enum class Over { None, Search, More, Alerts, Profile, Semester, Filter, Rate }
+private enum class Over { None, Search, More, Alerts, Profile, Semester, Filter, Rate, Update }
 
 /** Whole-screen pages that open above home. */
 sealed interface Page {
@@ -213,9 +215,20 @@ private fun Inside(state: StacqState) {
     val sifting by remember { derivedStateOf { sift.value > 0f } }
     LaunchedEffect(over == Over.Filter) { sift.animateTo(if (over == Over.Filter) 1f else 0f, tween(if (over == Over.Filter) 440 else 340, easing = Glide)) }
 
-    LaunchedEffect(library, sem, state.sem, tab) {
-        library.watch(state.sem)
-        library.watch(sem)
+    // The list is kept up to date, and a newer Stacq looked for, while the app is in front.
+    val life = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(library) {
+        life.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            launch { state.updater.look() }
+            library.stay()
+        }
+    }
+    val updater = state.updater
+    // It arrived while the student was doing something else.
+    var step by remember { mutableStateOf(updater.step) }
+    LaunchedEffect(updater.step) {
+        if (step == com.stacq.ptu.data.Updater.Step.Getting && updater.step == com.stacq.ptu.data.Updater.Step.Ready && over != Over.Update) note = "The update is ready. It is in the menu."
+        step = updater.step
     }
     LaunchedEffect(state.said) {
         state.said?.let { note = it }
@@ -232,7 +245,10 @@ private fun Inside(state: StacqState) {
     val moving by remember { derivedStateOf { marks.isScrollInProgress || grids.any { it.isScrollInProgress } } }
     LaunchedEffect(moving) { if (moving) keys.clearFocus() }
     BackHandler(tab != 0) { tab = 0 }
-    BackHandler(over != Over.None) { over = Over.None }
+    BackHandler(over != Over.None) {
+        if (over == Over.Update) state.updater.later()
+        over = Over.None
+    }
 
     // Where the next paper grows from, and its picture if that is what was tapped.
     val lift = LocalLift.current
@@ -299,8 +315,14 @@ private fun Inside(state: StacqState) {
     }
     // Now and then, while Home rests and nothing else is going on, the student is asked how it is.
     val resting by remember { derivedStateOf { tab == 0 && over == Over.None && pages.isEmpty() && !sharing && state.uploads.isEmpty() && !feed.isScrollInProgress } }
-    LaunchedEffect(resting) {
-        if (!resting || !state.timeToAsk()) return@LaunchedEffect
+    LaunchedEffect(resting, updater.found) {
+        if (!resting) return@LaunchedEffect
+        if (updater.due) {
+            delay(1400)
+            over = Over.Update
+            return@LaunchedEffect
+        }
+        if (!state.timeToAsk()) return@LaunchedEffect
         delay(3000)
         state.asked()
         over = Over.Rate
@@ -361,7 +383,7 @@ private fun Inside(state: StacqState) {
             }
 
             Head(
-                state, tab, sem, news.any { it.at > state.seen }, content, asked[tab], {
+                state, tab, sem, news.any { it.at > state.seen } || updater.found != null, content, asked[tab], {
                     if (it != asked[tab]) {
                         asked[tab] = it
                         top()
@@ -393,7 +415,10 @@ private fun Inside(state: StacqState) {
             val light = remember { over == Over.Filter }
             Box(
                 Modifier.fillMaxSize().background(Color.Black.copy(alpha = (if (Theme.dark) 0.5f else 0.16f) * if (light) 0.4f else 1f))
-                    .clickable(null, null, onClickLabel = "Close") { over = Over.None }
+                    .clickable(null, null, onClickLabel = "Close") {
+                        if (over == Over.Update) updater.later()
+                        over = Over.None
+                    }
             )
         }
         AnimatedVisibility(over == Over.Search, enter = fadeIn(tween(260)), exit = fadeOut(tween(220))) {
@@ -411,7 +436,7 @@ private fun Inside(state: StacqState) {
                 over = Over.None
                 pages = listOf(p)
             }
-            More(news.count { it.at > state.seen }, behind, { over = Over.Alerts }, { to(Page.At(it)) }, { to(Page.Uploads) }, { to(Page.Help) }) { to(Page.Settings) }
+            More(news.count { it.at > state.seen }, updater.found?.name, { over = Over.Update }, behind, { over = Over.Alerts }, { to(Page.At(it)) }, { to(Page.Uploads) }, { to(Page.Help) }) { to(Page.Settings) }
         }
         Popup(over == Over.Semester, TransformOrigin(0.3f, 0f), Modifier.align(Alignment.TopStart), everything) { behind ->
             SemesterMenu(state, sem, behind) {
@@ -423,6 +448,19 @@ private fun Inside(state: StacqState) {
             Profile(state, behind) {
                 over = Over.None
                 pages = listOf(Page.Settings)
+            }
+        }
+
+        AnimatedVisibility(
+            over == Over.Update, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(10.dp).widthIn(max = 480.dp).outset(SHADE),
+            enter = fadeIn(tween(260)) + slideInVertically(tween(520, easing = Glide)) { it / 3 },
+            exit = fadeOut(tween(180)) + slideOutVertically(tween(320, easing = Glide)) { it / 3 },
+        ) {
+            Box(Modifier.padding(SHADE).pointerInput(Unit) { detectTapGestures {} }) {
+                Update(updater, rememberStill(everything)) {
+                    updater.later()
+                    over = Over.None
+                }
             }
         }
 
@@ -453,7 +491,10 @@ private fun Inside(state: StacqState) {
             delay(1200)
             ready = true
         }
-        Layer(Page.Settings in pages, side, ready) { Settings(state, files, Page.Settings in pages, page is Page.Settings, { pages = pages + Page.Uploads }, shut) }
+        Layer(Page.Settings in pages, side, ready) { Settings(state, files, Page.Settings in pages, page is Page.Settings, { pages = pages + Page.Uploads }, {
+            pages = emptyList()
+            over = Over.Update
+        }, shut) }
         Layer(Page.Uploads in pages) { Uploads(state, library, page is Page.Uploads, open, shut) }
         Layer(Page.Help in pages) {
             Help(state, page == Page.Help, {

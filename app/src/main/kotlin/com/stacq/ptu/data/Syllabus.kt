@@ -128,7 +128,7 @@ private const val N_CSE = """
 2 PHUC101 Physics
 2 MEUC101 Engineering Graphics
 2 HSUA102 Professional English
-2* GEUS102 Basic Engineering Skills Laboratory I
+2* GEUS101 Basic Engineering Skills Laboratory I
 2* GEUV101 NSS, Yoga and Health
 2* PHUC102 Physics Laboratory
 3 CSUC105 Operating Systems
@@ -302,7 +302,7 @@ private const val N_IT = """
 2 PHUC101 Physics
 2 MEUC101 Engineering Graphics
 2 HSUA102 Professional English
-2* GEUS102 Basic Engineering Skills Laboratory I
+2* GEUS101 Basic Engineering Skills Laboratory I
 2* GEUV101 NSS, Yoga and Health
 2* PHUC102 Physics Laboratory
 3 ITUC103 Data Structures
@@ -681,7 +681,7 @@ private const val N_EEE = """
 2 PHUC101 Physics
 2 MEUC101 Engineering Graphics
 2 HSUA102 Professional English
-2* GEUS102 Basic Engineering Skills Laboratory I
+2* GEUS101 Basic Engineering Skills Laboratory I
 2* GEUV101 NSS, Yoga and Health
 2* PHUC102 Physics Laboratory
 3 MAUC104 Transforms and Partial Differential Equations
@@ -866,7 +866,7 @@ private const val N_EIE = """
 2 PHUC101 Physics
 2 MEUC101 Engineering Graphics
 2 HSUA102 Professional English
-2* GEUS102 Basic Engineering Skills Laboratory I
+2* GEUS101 Basic Engineering Skills Laboratory I
 2* GEUV101 NSS, Yoga and Health
 2* PHUC102 Physics Laboratory
 3 MAUC104 Transforms and Partial Differential Equations
@@ -1378,7 +1378,7 @@ private const val N_CIVIL = """
 2 PHUC101 Physics
 2 MEUC101 Engineering Graphics
 2 HSUA102 Professional English
-2* GEUS102 Basic Engineering Skills Laboratory I
+2* GEUS101 Basic Engineering Skills Laboratory I
 2* GEUV101 NSS, Yoga and Health
 2* PHUC102 Physics Laboratory
 3 CEUC103 Mechanics of Fluids
@@ -1509,11 +1509,11 @@ private const val O_CIVIL = """
 0 CEM04 Pavement Materials and Ground Improvement
 0 CEH05 Design of Steel Structural Elements
 0 CEM05 Basics of Structural Design
-0 CEO01 Non Destructive Testing
-0 CEO02 Building Lighting and Ventilation Engineering
-0 CEO03 Air, Water and Noise Pollution
-0 CEO04 Airport and Harbour Engineering
-0 CEO05 Fluid Mechanics and Strength of Materials
+0+ CEO01 Non Destructive Testing
+0+ CEO02 Building Lighting and Ventilation Engineering
+0+ CEO03 Air, Water and Noise Pollution
+0+ CEO04 Airport and Harbour Engineering
+0+ CEO05 Fluid Mechanics and Strength of Materials
 5+ CEY01 Failure Assessment and Rehabilitation of Structures
 5+ CEY02 Safety Practices in Construction
 5+ CEY03 Construction Methods and Equipments Planning
@@ -1533,11 +1533,6 @@ private const val O_CIVIL = """
 7+ CEY17 Design and Construction of Prefabricated Structures
 7+ CEY18 Environmental Geo-technology
 7+ CEY19 Formwork for Concrete Structures
-0+ CEO01 Non Destructive Testing
-0+ CEO02 Building Lighting and Ventilation Engineering
-0+ CEO03 Air, Water and Noise Pollution
-0+ CEO04 Airport and Harbour Engineering
-0+ CEO05 Fluid Mechanics and Strength of Materials
 """
 
 private const val N_CHEM = """
