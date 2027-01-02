@@ -21,8 +21,8 @@ android {
         targetSdk = 37
         // The Cloudflare file server. Empty until it is deployed.
         buildConfigField("String", "FILES", "\"${providers.gradleProperty("stacq.files").getOrElse("")}\"")
-        versionCode = 33
-        versionName = "3.3"
+        versionCode = 34
+        versionName = "3.4"
         // Real phones, and the test phone on a computer.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }

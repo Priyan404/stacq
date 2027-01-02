@@ -27,6 +27,8 @@ class Thumbs(private val files: Files) {
 
     fun ready(id: String): ImageBitmap? = near.get(id)
 
+    suspend fun ahead(p: Paper) = try { files.ahead(p) } catch (_: Problem) {}
+
     /** Null when there is none to show, now or ever. */
     suspend fun of(p: Paper): ImageBitmap? = ready(p.id) ?: if (p.id in hopeless) null else few.withPermit {
         withContext(Dispatchers.IO) {

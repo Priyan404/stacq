@@ -34,6 +34,7 @@ import com.kyant.shapes.Capsule
 import com.kyant.shapes.RoundedRectangle
 import com.stacq.ptu.data.Paper
 import com.stacq.ptu.data.Thumbs
+import kotlinx.coroutines.delay
 
 val LocalThumbs = staticCompositionLocalOf<Thumbs> { error("no thumbs") }
 
@@ -53,6 +54,9 @@ fun FirstPage(p: Paper, modifier: Modifier, radius: Dp = 18.dp, art: ImageBitmap
             if (p.id.isNotEmpty()) picture = thumbs.of(p)
             none = picture == null
         }
+        // Looked at for a moment, so it may be opened next.
+        delay(1000)
+        thumbs.ahead(p)
     }
     val shown by animateFloatAsState(if (picture != null) 1f else 0f, tween(if (atOnce) 0 else 380), label = "page")
     // White pages stay visible on white cards, and do not glare at night.

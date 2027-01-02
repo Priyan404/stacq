@@ -73,3 +73,48 @@ test('only the admin site may ask from a web page', async () => {
   assert.equal((await ask('GET', path, token(), { origin: 'https://evil.example' })).cors, null);
   assert.equal((await ask('GET', path, token())).cors, null);
 });
+
+test('a file is fetched from storage once, and parts are cut from the copy', async () => {
+  const kept = new Map(), got = [], waits = [], path = '/f/u1/' + ID, file = '%PDF-1.7 a whole file';
+  globalThis.caches = { default: {
+    async match(q) {
+      const all = kept.get(q.url), part = q.headers.get('Range')?.match(/bytes=(\d+)-(\d*)/);
+      if (all === undefined) return undefined;
+      const body = part ? all.slice(+part[1], part[2] ? +part[2] + 1 : undefined) : all;
+      return new Response(body, { status: part ? 206 : 200, headers: { 'Content-Length': String(body.length), 'Cache-Control': 'public' } });
+    },
+    async put(key, r) { kept.set(key, await r.text()); },
+    async delete(key) { return kept.delete(key); },
+  } };
+  globalThis.fetch = async (url, o = {}) => {
+    url = String(url);
+    if (!url.startsWith('http://store/')) return url.startsWith('http://db/') ? new Response('{}', { status: 404 }) : real(url, o);
+    got.push(o.method + (o.headers.Range ? ' ' + o.headers.Range : ''));
+    const body = o.headers.Range ? file.slice(0, 5) : file;
+    return o.method === 'GET' ? new Response(body, { status: o.headers.Range ? 206 : 200, headers: { 'Content-Length': String(body.length) } }) : new Response(null);
+  };
+  const call = async (method, pass, range) => {
+    const r = await worker.fetch(new Request('https://w' + path, { method, headers: { ...(pass && { Authorization: pass }), ...(range && { Range: range }) } }), site, { waitUntil: (p) => waits.push(p) });
+    const text = await r.text();
+    await Promise.all(waits);
+    return [r.status, text, r.headers.get('Cache-Control')];
+  };
+  try {
+    assert.deepEqual(await call('GET', token(), 'bytes=3-7'), [206, '%PDF-', 'private, no-store']);
+    assert.equal(kept.size, 0);
+    assert.deepEqual(await call('GET', token()), [200, file, 'private, no-store']);
+    assert.equal(kept.size, 1);
+    assert.deepEqual(await call('GET', token({ sub: 'u2' })), [200, file, 'private, no-store']);
+    assert.deepEqual(await call('GET', token(), 'bytes=5-7'), [206, '1.7', 'private, no-store']);
+    assert.deepEqual(got, ['GET bytes=3-7', 'GET']);
+    // Asking for the beginning brings the rest nearer too.
+    kept.clear();
+    assert.equal((await call('GET', token(), 'bytes=0-4'))[0], 206);
+    assert.equal(kept.size, 1);
+    // The copy is no way around signing in, and goes when the file does.
+    assert.equal((await call('GET', null))[0], 401);
+    assert.equal((await call('GET', token({ email: 'a@gmail.com' })))[0], 401);
+    assert.equal((await call('DELETE', token()))[0], 200);
+    assert.equal(kept.size, 0);
+  } finally { globalThis.fetch = real; delete globalThis.caches; }
+});

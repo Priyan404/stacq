@@ -2,10 +2,8 @@ package com.stacq.ptu.screens
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.pdf.PdfRenderer
 import android.os.Build
-import android.os.ParcelFileDescriptor
+import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.spring
@@ -65,7 +63,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -78,7 +75,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -87,6 +83,7 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -96,6 +93,7 @@ import androidx.core.content.FileProvider
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.shapes.Capsule
+import com.stacq.ptu.data.Arriving
 import com.stacq.ptu.data.Did
 import com.stacq.ptu.data.Files
 import com.stacq.ptu.data.Gone
@@ -112,12 +110,10 @@ import com.stacq.ptu.ui.Theme
 import com.stacq.ptu.ui.press
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** Beside the pages and between them. */
@@ -126,35 +122,6 @@ val GAP = 12.dp
 private val FLOOR = 130.dp
 /** The bar on top, at the usual size of letters. */
 private val BAR = 56.dp
-
-/** Android's PDF reader, which allows one open page at a time. */
-private class Pages(file: File) {
-    private val pdf = PdfRenderer(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY))
-    private val one = Mutex()
-    private var closed = false
-
-    /** Height over width for each page. */
-    val shapes = List(pdf.pageCount) { i -> pdf.openPage(i).use { it.height.toFloat() / it.width } }
-
-    suspend fun draw(i: Int, width: Int): ImageBitmap? = withContext(Dispatchers.Default) {
-        one.withLock {
-            if (closed) return@withLock null
-            pdf.openPage(i).use { page ->
-                val b = Bitmap.createBitmap(width, (width * shapes[i]).toInt().coerceIn(1, 8000), Bitmap.Config.ARGB_8888)
-                b.eraseColor(android.graphics.Color.WHITE)
-                page.render(b, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                // Handed to the graphics chip here, so no frame has to wait for it.
-                (b.copy(Bitmap.Config.HARDWARE, false)?.also { b.recycle() } ?: b).asImageBitmap()
-            }
-        }
-    }
-
-    suspend fun close() = one.withLock {
-        closed = true
-        pdf.close()
-    }
-}
-
 
 @Composable
 fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: suspend () -> Unit, page: Int = 0, top: Float = 0f, mark: Boolean = true, stopped: (Last) -> Unit = {},
@@ -166,6 +133,9 @@ fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: susp
     val backdrop = rememberLayerBackdrop()
     // Where the first page starts: under the bar, with room between the two.
     val roof = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + (BAR * LocalDensity.current.fontScale.coerceAtLeast(1f)) + 26.dp
+    // Drawn sharper than the screen so zooming in stays readable.
+    val modest = remember { context.getSystemService(android.app.ActivityManager::class.java).isLowRamDevice }
+    val width = (LocalWindowInfo.current.containerSize.width * if (modest) 1.2f else 1.8f).toInt().coerceIn(200, 2200)
     var progress by remember { mutableFloatStateOf(0f) }
     var file by remember { mutableStateOf<File?>(null) }
     var pages by remember { mutableStateOf<Pages?>(null) }
@@ -188,10 +158,32 @@ fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: susp
 
     LaunchedEffect(again) {
         problem = null
+        var a: Arriving? = null
         try {
-            val f = files.get(p) { progress = it }
-            pages = withContext(Dispatchers.IO) { Pages(f) }
-            file = f
+            val here = withContext(Dispatchers.IO) { files.have(p) }
+            if (here != null) {
+                val doc = files.opened { Pages.of(here, page) }
+                pages = doc
+                file = here
+                doc.begin(page, width)
+                doc.measure()
+            } else {
+                // Shown from the parts that are here, while the rest still comes.
+                val on = withContext(Dispatchers.IO) { files.hold(p) }
+                a = on
+                val told = launch { on.progress.collect { progress = it } }
+                val gone = launch { on.stalled.collect { if (it && pages != null) said = "Waiting for the internet." } }
+                val early = try { files.opened { Pages.of(on, context, page) } } catch (e: CancellationException) { throw e } catch (e: Exception) { Log.w("Stacq", "early: ${e.javaClass.simpleName}: ${e.message}"); null }
+                pages = early
+                on.patient = early != null
+                if (early != null) launch { early.begin(page, width) }
+                val f = files.get(p) {}
+                told.cancel()
+                gone.cancel()
+                if (early == null) pages = files.opened { Pages.of(f, page) }
+                file = f
+                if (early == null) pages?.measure() else early.settle(f)
+            }
         } catch (e: Problem) {
             problem = e.message
             if (e is Gone) library.forget(p)
@@ -199,9 +191,14 @@ fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: susp
             problem = "This file is damaged and cannot be opened."
         } catch (_: SecurityException) {
             problem = "This file is locked with a password."
+        } finally {
+            a?.let(files::drop)
         }
     }
-    DisposableEffect(Unit) { onDispose { pages?.let { kotlinx.coroutines.CoroutineScope(Dispatchers.Default).launch { it.close() } } } }
+    DisposableEffect(Unit) { onDispose { pages?.let { files.work.launch { it.close() } } } }
+    // A file that opens at once shows no ring at all.
+    var slow by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { delay(700); slow = true }
     LaunchedEffect(said) {
         if (said != null) {
             delay(2400)
@@ -219,6 +216,12 @@ fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: susp
         }
     }
 
+    // Reading may start before all of it is here. Passing it on may not.
+    suspend fun whole(): File {
+        if (file == null) said = "Getting the rest of it."
+        return file ?: files.get(p) {}
+    }
+
     Box(Modifier.fillMaxSize().background(c.bg)) {
         Box(Modifier.fillMaxSize().layerBackdrop(backdrop).background(c.bg)) {
             val doc = pages
@@ -233,9 +236,9 @@ fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: susp
                     translationX = 12.dp.toPx() * (t - s)
                     translationY = roof.toPx() * (t - s)
                 }
-            }) { Sheets(doc, page, top, mark, art, roof, { pulled.value }, { list = it }) { sheet, down, middle -> stopped(Last(p.id, sheet, down, middle, doc.shapes.size)) } }
+            }) { Sheets(doc, width, page, top, mark, art, roof, { pulled.value }, { list = it }) { sheet, down, middle -> stopped(Last(p.id, sheet, down, middle, doc.count)) } }
             if (art != null) Ghost(art, grown, roof) { if (!shown) 1f else ((1 - grown()) * 4).coerceIn(0f, 1f) }
-            if (doc == null && still) Column(Modifier.align(Alignment.Center).padding(36.dp).clip(com.kyant.shapes.RoundedRectangle(30.dp)).background(c.card).padding(20.dp), Arrangement.spacedBy(18.dp), Alignment.CenterHorizontally) {
+            if (still && (problem != null || slow && doc?.begun != true)) Column(Modifier.align(Alignment.Center).padding(36.dp).clip(com.kyant.shapes.RoundedRectangle(30.dp)).background(c.card).padding(20.dp), Arrangement.spacedBy(18.dp), Alignment.CenterHorizontally) {
                 if (problem == null) {
                     val ink = c.ink
                     val track = c.sunken
@@ -248,7 +251,7 @@ fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: susp
         }
 
         AnimatedVisibility(still && open, Modifier.fillMaxSize(), enter = fadeIn(tween(260)), exit = fadeOut(tween(110))) { Box(Modifier.fillMaxSize()) {
-        pages?.shapes?.takeIf { it.size > 1 }?.let { shapes -> list?.let { Grip(it, shapes, roof, FLOOR, backdrop) { on -> pulled.value = on } } }
+        pages?.takeIf { it.count > 1 }?.let { doc -> list?.let { Grip(it, doc.shapes, roof, FLOOR, backdrop) { on -> pulled.value = on } } }
         Row(Modifier.statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             GlassIconButton(Icons.close, "Close", { close(null) }, backdrop, boost = overPaper())
             GlassBar(backdrop, Modifier.weight(1f), overPaper()) {
@@ -290,12 +293,17 @@ fun Reader(p: Paper, library: Library, files: Files, mine: Boolean, remove: susp
                         Tool(if (saved) Icons.savedOn else Icons.saved, if (saved) "Remove from saved" else "Save") { library.toggleSaved(p) }
                         val name = "${p.subject} ${p.detail}.pdf".replace(Regex("[\\\\/:*?\"<>|]"), " ")
                         if (Build.VERSION.SDK_INT >= 29) Tool(Icons.save, "Download") {
-                            file?.let { f -> act { files.export(f, name); library.tell(Did.Downloaded, p); said = Did.Downloaded.words } }
+                            act {
+                                files.export(whole(), name)
+                                library.tell(Did.Downloaded, p)
+                                said = Did.Downloaded.words
+                            }
                         }
                         Tool(Icons.send, "Send to another app") {
-                            file?.let { f ->
+                            act {
+                                val f = whole()
                                 val copy = File(File(context.cacheDir, "send").apply { mkdirs() }, name)
-                                f.copyTo(copy, overwrite = true)
+                                withContext(Dispatchers.IO) { f.copyTo(copy, overwrite = true) }
                                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", copy)
                                 try {
                                     context.startActivity(
@@ -353,7 +361,7 @@ private fun Ghost(art: ImageBitmap, grown: () -> Float, roof: Dp, seen: () -> Fl
 
 /** The pages, one under another. Two fingers zoom; when zoomed, one finger moves around. It opens at [top] of page [from], and with [mark] shows the place for a moment. */
 @Composable
-private fun Sheets(doc: Pages, from: Int, top: Float, mark: Boolean, art: ImageBitmap?, roof: Dp, pulled: () -> Boolean, has: (LazyListState) -> Unit, rests: (Int, Float, Int) -> Unit) {
+private fun Sheets(doc: Pages, width: Int, from: Int, top: Float, mark: Boolean, art: ImageBitmap?, roof: Dp, pulled: () -> Boolean, has: (LazyListState) -> Unit, rests: (Int, Float, Int) -> Unit) {
     var scale by remember { mutableFloatStateOf(1f) }
     var shift by remember { mutableStateOf(Offset.Zero) }
     BoxWithConstraints(
@@ -383,15 +391,20 @@ private fun Sheets(doc: Pages, from: Int, top: Float, mark: Boolean, art: ImageB
             }
         }
     ) {
-        // Drawn sharper than the screen so zooming in stays readable.
-        val width = (constraints.maxWidth * 1.8f).toInt().coerceAtMost(2200)
         val density = LocalDensity.current
         val list = rememberSaveable(saver = LazyListState.Saver) {
-            val start = from.coerceIn(0, (doc.shapes.size - 1).coerceAtLeast(0))
+            val start = from.coerceIn(0, (doc.count - 1).coerceAtLeast(0))
             val tall = with(density) { (constraints.maxWidth - 24.dp.toPx()) * (doc.shapes.getOrNull(start) ?: 1f) }
             LazyListState(start, with(density) { (tall * top - if (mark) 16.dp.toPx() else 0f).toInt().coerceAtLeast(0) })
         }
         LaunchedEffect(list) { has(list) }
+        LaunchedEffect(doc, width) {
+            doc.follow(width) {
+                val seen = list.layoutInfo.visibleItemsInfo
+                val at = list.firstVisibleItemIndex
+                Look(seen.firstOrNull()?.index ?: at, seen.lastOrNull()?.index ?: at, !list.lastScrolledBackward, list.isScrollInProgress, pulled())
+            }
+        }
         val here = remember { Animatable(if (mark && top > 0f) 1f else 0f) }
         LaunchedEffect(Unit) {
             delay(1500)
@@ -418,19 +431,14 @@ private fun Sheets(doc: Pages, from: Int, top: Float, mark: Boolean, art: ImageB
             }, list,
             contentPadding = PaddingValues(start = GAP, end = GAP, top = roof, bottom = FLOOR), verticalArrangement = Arrangement.spacedBy(GAP),
         ) {
-            items(doc.shapes.size) { i ->
-                val page by produceState<ImageBitmap?>(null, i) {
-                    // While someone pulls through the file a small picture is enough, and it is there at once.
-                    if (pulled()) {
-                        value = doc.draw(i, width / 4)
-                        snapshotFlow { pulled() }.first { !it }
-                    }
-                    value = doc.draw(i, width)
-                }
-                Box(Modifier.fillMaxWidth().aspectRatio(1f / doc.shapes[i]).clip(com.kyant.shapes.RoundedRectangle(10.dp)).background(Color.White).semantics { contentDescription = "Page ${i + 1} of ${doc.shapes.size}" }) {
-                    val clear by animateFloatAsState(if (page != null) 1f else 0f, tween(if (pulled()) 0 else 200), label = "page")
+            items(doc.count) { i ->
+                // Only this page is done again when its picture comes, not its neighbours.
+                val seen by remember(doc, i) { derivedStateOf { doc.sharp[i] ?: doc.small[i] } }
+                val ready = remember { seen != null }
+                Box(Modifier.fillMaxWidth().aspectRatio(1f / doc.shapes[i]).clip(com.kyant.shapes.RoundedRectangle(10.dp)).background(Color.White).semantics { contentDescription = "Page ${i + 1} of ${doc.count}" }) {
+                    val clear by animateFloatAsState(if (seen != null) 1f else 0f, tween(if (ready || pulled()) 0 else 200), label = "page")
                     if (i == 0 && art != null && clear < 1f) Image(art, null, Modifier.fillMaxWidth(), Alignment.TopCenter, ContentScale.FillWidth)
-                    page?.let { Image(it, null, Modifier.fillMaxSize().graphicsLayer { alpha = clear }, contentScale = ContentScale.Fit) }
+                    seen?.let { Image(it, null, Modifier.fillMaxSize().graphicsLayer { alpha = clear }, contentScale = ContentScale.Fit) }
                     if (i == from) Box(Modifier.fillMaxSize().drawBehind {
                         if (here.value > 0f) drawRoundRect(Color.Black, Offset(4.dp.toPx(), size.height * top - 5.dp.toPx()), Size(size.width - 8.dp.toPx(), 30.dp.toPx()), CornerRadius(8.dp.toPx()), alpha = 0.13f * here.value)
                     })

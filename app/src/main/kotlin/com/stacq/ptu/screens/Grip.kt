@@ -23,6 +23,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,6 +83,8 @@ fun BoxScope.Grip(list: LazyListState, shapes: List<Float>, top: Dp, bottom: Dp,
     val density = LocalDensity.current
     val view by remember(list) { derivedStateOf { list.layoutInfo.viewportSize } }
     val way = remember(shapes, view, top, bottom) { with(density) { Way(shapes, view.width - GAP.roundToPx() * 2, GAP.roundToPx(), top.roundToPx() + bottom.roundToPx(), view.height) } }
+    // Its pages may turn out to be of another shape while someone pulls.
+    val path by rememberUpdatedState(way)
     val moving by remember(list) { derivedStateOf { held || list.isScrollInProgress } }
     LaunchedEffect(moving) {
         if (moving) {
@@ -108,10 +111,10 @@ fun BoxScope.Grip(list: LazyListState, shapes: List<Float>, top: Dp, bottom: Dp,
         GlassBar(
             backdrop,
             Modifier.offset { IntOffset(0, ((if (held) at else way.at(list)) * (room - HIGH.roundToPx())).roundToInt().coerceAtLeast(0)) }.fades { alpha = seen.value }
-                .pointerInput(list, way) {
+                .pointerInput(list) {
                     awaitEachGesture {
                         awaitFirstDown().consume()
-                        at = way.at(list)
+                        at = path.at(list)
                         held = true
                         pulls(true)
                         var moved = false
@@ -123,13 +126,13 @@ fun BoxScope.Grip(list: LazyListState, shapes: List<Float>, top: Dp, bottom: Dp,
                                 if (by == 0f) continue
                                 moved = true
                                 at = (at + by / (room - size.height).coerceAtLeast(1)).coerceIn(0f, 1f)
-                                way.place(at).let { (i, down) -> list.requestScrollToItem(i, down) }
+                                path.place(at).let { (i, down) -> list.requestScrollToItem(i, down) }
                             }
                         } finally {
                             held = false
                             pulls(false)
                             // A real scroll at the end, so the place is kept like after any other.
-                            if (moved) way.place(at).let { (i, down) -> scope.launch { list.scrollToItem(i, down) } }
+                            if (moved) path.place(at).let { (i, down) -> scope.launch { list.scrollToItem(i, down) } }
                         }
                     }
                 }.semantics(mergeDescendants = true) { contentDescription = "Page $page of $count" },

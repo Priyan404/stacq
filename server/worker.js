@@ -14,20 +14,36 @@ const text = new TextEncoder();
 const reply = (status, message) => new Response(message, { status });
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     // The admin site is the only web page that may ask.
     const from = request.headers.get('Origin');
-    if (!from || !env.SITE || from !== env.SITE) return answer(request, env);
+    if (!from || !env.SITE || from !== env.SITE) return answer(request, env, ctx);
     const cors = { 'Access-Control-Allow-Origin': env.SITE, 'Access-Control-Allow-Headers': 'Authorization', 'Access-Control-Allow-Methods': 'GET, DELETE', 'Access-Control-Max-Age': '86400', Vary: 'Origin' };
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
-    const r = await answer(request, env);
+    const r = await answer(request, env, ctx);
     const out = new Response(r.body, r);
     for (const k in cors) out.headers.set(k, cors[k]);
     return out;
   },
 };
 
-async function answer(request, env) {
+// Storage is in America and the students are not, so each Cloudflare location keeps what was asked for there. Who may read is settled before this is looked at.
+const KEEP = 7 * 86400;
+const near = () => globalThis.caches?.default;
+const slot = (name, uid, id) => `https://files.stacq.app/${name}/${uid}/${id}`;
+const keep = (ctx, key, body, size, type) => {
+  if (!near() || !ctx || !size) return;
+  // Its length has to be known for parts to be cut from it.
+  if (body.pipeThrough && globalThis.FixedLengthStream) body = body.pipeThrough(new FixedLengthStream(size));
+  ctx.waitUntil(near().put(key, new Response(body, { headers: { 'Content-Type': type, 'Content-Length': String(size), 'Cache-Control': `public, max-age=${KEEP}` } })).catch((e) => console.error('keep', e.message)));
+};
+const passed = (r, kind, from) => {
+  const headers = { 'Content-Type': kind.type, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': kind.keep, 'X-From': from };
+  for (const h of ['Content-Length', 'Content-Range']) if (r.headers.get(h)) headers[h] = r.headers.get(h);
+  return new Response(r.body, { status: r.status, headers });
+};
+
+async function answer(request, env, ctx) {
   if (new URL(request.url).pathname === '/health') return health(env);
   const path = new URL(request.url).pathname.match(/^\/([ft])\/([A-Za-z0-9]{1,128})\/([A-Za-z0-9]{20})$/);
   if (!path) return reply(404, 'Not found');
@@ -43,14 +59,24 @@ async function answer(request, env) {
 
   const url = `${env.S3}/${uid}/${id}.${kind.end}`;
   if (method === 'GET') {
-    const file = await signed(env, 'GET', url);
+    const part = request.headers.get('Range')?.match(/^bytes=\d+-\d*$/)?.[0];
+    const some = part ? { Range: part } : {};
+    const key = slot(name, uid, id);
+    const here = await near()?.match(new Request(key, { headers: some }));
+    if (here) return passed(here, kind, 'near');
+    const file = await signed(env, 'GET', url, undefined, some);
     if (file.status === 404) return reply(404, 'Not found');
     if (!file.ok) return failed('get', file);
-    return new Response(file.body, {
-      headers: { 'Content-Type': kind.type, 'Content-Length': file.headers.get('Content-Length'), 'X-Content-Type-Options': 'nosniff', 'Cache-Control': kind.keep },
-    });
+    const size = Number(file.headers.get('Content-Length'));
+    // Only whole files are kept; a part of one is then cut from it. Someone asking for the beginning is about to open it.
+    if (near() && ctx && part?.startsWith('bytes=0-')) ctx.waitUntil(signed(env, 'GET', url).then((all) => all.ok && keep(ctx, key, all.body, Number(all.headers.get('Content-Length')), kind.type)).catch(() => {}));
+    if (file.status !== 200 || !near() || !ctx || !size) return passed(file, kind, 'far');
+    const [out, copy] = file.body.tee();
+    keep(ctx, key, copy, size, kind.type);
+    return passed(new Response(out, file), kind, 'far');
   }
   if (method === 'DELETE' && name === 'f') {
+    await Promise.all(['f', 't'].map((k) => near()?.delete(slot(k, uid, id))));
     await signed(env, 'DELETE', `${env.S3}/${uid}/${id}.jpg`);
     const gone = await signed(env, 'DELETE', url);
     return gone.ok || gone.status === 404 ? reply(200, 'Deleted') : failed('delete', gone);
@@ -78,7 +104,9 @@ async function answer(request, env) {
       if (put.status < 500) break;
       if (i < 3) await put.body?.cancel();
     }
-    return put.ok ? reply(201, 'Saved') : failed('put', put);
+    if (!put.ok) return failed('put', put);
+    keep(ctx, slot(name, uid, id), body, size, kind.type);
+    return reply(201, 'Saved');
   }
   return reply(405, 'Not allowed');
 }
@@ -100,8 +128,14 @@ const runs = async (who, pass, env) =>
 
 /** Says whether storage answers, and Backblaze's own error name if not. Reveals no keys or files. */
 async function health(env) {
+  const t0 = Date.now();
   const r = await signed(env, 'GET', `${env.S3}/health/${crypto.randomUUID()}.pdf`);
   const code = (await r.text()).match(/<Code>(\w+)<\/Code>/)?.[1] ?? 'none';
+  const far = Date.now() - t0;
+  // Whether this location keeps things, and how much nearer it is.
+  const probe = 'https://files.stacq.app/health', t1 = Date.now(), kept = await near()?.match(new Request(probe, { headers: { Range: 'bytes=2-5' } }));
+  const cut = kept && (await kept.text()), close = Date.now() - t1;
+  if (!kept) await near()?.put(probe, new Response('0123456789', { headers: { 'Content-Length': '10', 'Cache-Control': 'public, max-age=600' } }));
   // What the key may do, as Backblaze itself tells it.
   let key = {};
   try {
@@ -110,7 +144,7 @@ async function health(env) {
     if (s) key = { read: s.capabilities.includes('readFiles'), write: s.capabilities.includes('writeFiles'), delete: s.capabilities.includes('deleteFiles'), bucket: !s.bucketName || env.S3.endsWith('/' + s.bucketName), prefix: !!s.namePrefix, region: s.s3ApiUrl === new URL(env.S3).origin };
     else key = { status: a.status };
   } catch { key = { status: 0 }; }
-  return Response.json({ storage: r.status === 404 && code === 'NoSuchKey' ? 'ok' : 'failing', status: r.status, code, key });
+  return Response.json({ storage: r.status === 404 && code === 'NoSuchKey' ? 'ok' : 'failing', status: r.status, code, key, near: { kept: !!kept, part: kept ? `${kept.status} ${cut}` : '', ms: close, far } });
 }
 
 async function failed(what, response) {

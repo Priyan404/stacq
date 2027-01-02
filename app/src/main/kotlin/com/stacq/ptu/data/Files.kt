@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -18,9 +19,14 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.tasks.await
@@ -30,6 +36,9 @@ const val MAX_FILE = 25_000_000L
 
 /** The file was taken down. */
 class Gone : Problem("This has been taken down.")
+
+/** The server itself stumbled, which is often over a moment later. */
+class Stumble(said: String) : Problem(said)
 
 /** Moves PDFs between the phone and the file server, which checks who is asking. */
 class Files(private val context: Context) {
@@ -65,8 +74,119 @@ class Files(private val context: Context) {
         check(c)
     }
 
-    fun used(): Long = dir.listFiles().orEmpty().sumOf { it.length() }
-    fun clear() = dir.listFiles().orEmpty().forEach { it.delete() }
+    fun used(): Long = dir.listFiles().orEmpty().sumOf { it.length() } + aheadUsed()
+    fun clear() {
+        dir.listFiles().orEmpty().forEach { it.delete() }
+        synchronized(coming) { early.listFiles().orEmpty().filter { it.name.substringBefore('.') !in coming }.forEach { it.delete() } }
+    }
+
+    /** Files fetched before anyone asked, and the ones left half way. */
+    private val early = File(context.cacheDir, "ahead").apply { mkdirs() }
+    private val coming = HashMap<String, Arriving>()
+    /** Outlives the page that started it. */
+    val work = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    // A file left half way takes the room it fills, not the room it will fill.
+    private fun aheadUsed() = early.listFiles().orEmpty().sumOf { f ->
+        if (f.name.endsWith(".part")) try { android.system.Os.stat(f.path).st_blocks * 512 } catch (_: android.system.ErrnoException) { 0L } else f.length()
+    }
+
+    /** Opens something that has to be closed again, also when whoever asked has left meanwhile. */
+    suspend fun <T : AutoCloseable> opened(open: () -> T): T {
+        val one = work.async { runCatching(open) }
+        try {
+            return one.await().getOrThrow()
+        } catch (e: CancellationException) {
+            work.launch { one.await().getOrNull()?.close() }
+            throw e
+        }
+    }
+
+    /** The file if all of it is on this phone. */
+    fun have(p: Paper): File? = synchronized(coming) {
+        val file = File(dir, "${p.id}.pdf")
+        if (!file.exists()) File(early, "${p.id}.pdf").let { if (it.exists()) it.renameTo(file) }
+        file.takeIf { it.exists() }
+    }
+
+    /** The file on its way here. Whoever holds it must let go of it with [drop]. */
+    fun hold(p: Paper, all: Boolean = true): Arriving = synchronized(coming) {
+        val a = coming.getOrPut(p.id) {
+            Arriving(p.size.coerceAtLeast(1), File(early, "${p.id}.part"), File(early, "${p.id}.map"), File(early, "${p.id}.pdf"), work) { part ->
+                val c = open(p.uid, p.id, "GET")
+                c.readTimeout = 15_000
+                c.setRequestProperty("Accept-Encoding", "identity")
+                if (part != null) c.setRequestProperty("Range", "bytes=${part.first}-${part.last}")
+                if (c.responseCode == 404) throw Gone()
+                check(c)
+                val total = if (c.responseCode == 206) c.getHeaderField("Content-Range")?.substringAfter('/')?.toLongOrNull() else c.contentLengthLong
+                Answer(c.responseCode == 206, total ?: -1, c.inputStream) { c.disconnect() }
+            }.also { a -> a.whole.invokeOnCompletion { synchronized(coming) { if (coming[p.id] === a) { coming -= p.id; if (a.users == 0) a.shut() } } } }
+        }
+        a.users++
+        if (all) {
+            a.wanted = true
+            a.start()
+        }
+        a
+    }
+
+    fun drop(a: Arriving) = synchronized(coming) {
+        if (--a.users > 0) return@synchronized
+        a.patient = false
+        if (a.whole.isCompleted) a.shut()
+        // What little is left may as well come.
+        else if (a.left > 1_500_000 || !a.running) {
+            coming.values -= a
+            work.launch { a.stop(); a.shut() }
+        }
+    }
+
+    private val two = Semaphore(2)
+    private var spent = 0L
+
+    /** Fetches a file somebody is looking at the card of, so it opens at once. Careful with mobile data, and quiet about failing. */
+    suspend fun ahead(p: Paper) {
+        if (base.isEmpty() || p.id.isEmpty() || p.size <= 0) return
+        two.withPermit {
+            net {
+                if (File(dir, "${p.id}.pdf").exists() || File(early, "${p.id}.pdf").exists()) return@net
+                val net = context.getSystemService(ConnectivityManager::class.java)
+                val paid = net.isActiveNetworkMetered
+                if (paid && net.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED) return@net
+                if (net.activeNetwork == null || paid && spent > 15_000_000) return@net
+                // A file somebody opened comes first. It may be this one.
+                while (synchronized(coming) { coming.values.any { it.wanted } }) delay(500)
+                if (File(dir, "${p.id}.pdf").exists() || File(early, "${p.id}.pdf").exists()) return@net
+                tidy()
+                val a = hold(p, all = false)
+                val before = a.left
+                try {
+                    if (p.size <= if (paid) 1_500_000 else 8_000_000) {
+                        a.start()
+                        a.whole.await()
+                    } else {
+                        a.edges(if (paid) 250_000 else 600_000)
+                        try { a.taste(context) } catch (_: IllegalStateException) {}
+                        a.edges(0)
+                    }
+                } finally {
+                    spent += before - a.left
+                    drop(a)
+                }
+            }
+        }
+    }
+
+    private fun tidy() = synchronized(coming) {
+        var over = aheadUsed() - 150_000_000
+        for (f in early.listFiles().orEmpty().sortedBy { it.lastModified() }) {
+            if (over <= 0) break
+            if (f.name.substringBefore('.') in coming) continue
+            over -= f.length()
+            f.delete()
+        }
+    }
 
     private suspend fun open(uid: String, id: String, method: String, kind: String = "f"): HttpURLConnection {
         if (base.isEmpty()) throw Problem("The file server is not connected yet.")
@@ -81,20 +201,16 @@ class Files(private val context: Context) {
 
     /** The file on this phone, fetched first if needed. */
     suspend fun get(p: Paper, progress: (Float) -> Unit): File = net {
-        val file = File(dir, "${p.id}.pdf")
-        if (!file.exists()) {
-            val part = File.createTempFile(p.id, ".part", context.cacheDir)
+        have(p) ?: hold(p).let { a ->
+            val told = work.launch { a.progress.collect { progress(it) } }
             try {
-                val c = open(p.uid, p.id, "GET")
-                if (c.responseCode == 404) throw Gone()
-                check(c)
-                c.inputStream.use { from -> part.outputStream().use { copy(from, it, p.size, progress) } }
-                if (!part.renameTo(file)) throw IOException("rename")
+                a.whole.await()
+                have(p) ?: throw IOException("moved")
             } finally {
-                part.delete()
+                told.cancel()
+                drop(a)
             }
         }
-        file
     }
 
     suspend fun put(file: File, uid: String, id: String, progress: (Float) -> Unit) = net {
@@ -123,7 +239,7 @@ class Files(private val context: Context) {
         val c = open(uid, id, "DELETE")
         check(c)
         File(dir, "$id.pdf").delete()
-        Unit
+        early.listFiles { f -> f.name.startsWith("$id.") }.orEmpty().forEach { it.delete() }
     }
 
     /** A profile picture: Google's own, or one kept on the file server. */
@@ -208,15 +324,14 @@ class Files(private val context: Context) {
         if (code in 200..299) return
         val said = try { c.errorStream?.use { it.readBytes().decodeToString().take(60) }.orEmpty() } catch (_: IOException) { "" }
         android.util.Log.w("Stacq", "files: $code $said")
-        throw Problem(
-            when (code) {
-                403 if said == "Blocked" -> "You cannot share files at the moment. To ask why, use Report a problem."
-                401, 403 -> "The file server did not accept this account. Sign out and in again."
-                413 -> "That file is too large."
-                429 -> "Too many files at once. Wait a minute and try again."
-                else -> "The file server had a problem ($code${if (said.isEmpty() || '<' in said) "" else ", $said"})."
-            }
-        )
+        val words = when (code) {
+            403 if said == "Blocked" -> "You cannot share files at the moment. To ask why, use Report a problem."
+            401, 403 -> "The file server did not accept this account. Sign out and in again."
+            413 -> "That file is too large."
+            429 -> "Too many files at once. Wait a minute and try again."
+            else -> "The file server had a problem ($code${if (said.isEmpty() || '<' in said) "" else ", $said"})."
+        }
+        throw if (code >= 500) Stumble(words) else Problem(words)
     }
 
     private suspend fun copy(from: InputStream, to: OutputStream, total: Long, progress: (Float) -> Unit) {
